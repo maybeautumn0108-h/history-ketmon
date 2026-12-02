@@ -1,7 +1,12 @@
 import {
   buildChatSystemPrompt,
+  buildGoldenBellGraderPrompt,
+  buildGoldenBellSolverPrompt,
   buildKnowledgeDexExtractorPrompt,
+  GOLDEN_BELL_GRADER_RESPONSE_SCHEMA,
+  GOLDEN_BELL_SOLVER_RESPONSE_SCHEMA,
   KNOWLEDGE_DEX_RESPONSE_SCHEMA,
+  UNKNOWN_KNOWLEDGE_ANSWER,
 } from './prompts.ts'
 import type {
   ChatLogRow,
@@ -37,6 +42,15 @@ export interface GeminiClient {
     existingDex: KnowledgeDexItem[]
     recentLogs: ChatLogRow[]
   }): Promise<DexExtractionResult>
+  solveGoldenBellQuestion?(params: {
+    knowledgeDex: KnowledgeDexItem[]
+    questionText: string
+  }): Promise<{ agentAnswer: string; evidenceQuote: string }>
+  gradeGoldenBellAnswer?(params: {
+    questionText: string
+    rubric: string
+    agentAnswer: string
+  }): Promise<{ isCorrect: boolean; aiFeedback: string }>
 }
 
 function extractTextFromGemini(payload: GeminiCandidateResponse): string {
@@ -194,6 +208,73 @@ export function createGeminiClient(options: {
       })
 
       return sanitizeDexExtraction(rawJson, existingDex)
+    },
+
+    async solveGoldenBellQuestion({ knowledgeDex, questionText }) {
+      if (knowledgeDex.length === 0) {
+        return {
+          agentAnswer: UNKNOWN_KNOWLEDGE_ANSWER,
+          evidenceQuote: '',
+        }
+      }
+
+      const systemPrompt = buildGoldenBellSolverPrompt(knowledgeDex)
+      const rawJson = await callGenerateContent(options.dexModel, {
+        systemInstruction: {
+          parts: [{ text: systemPrompt }],
+        },
+        contents: [
+          {
+            role: 'user',
+            parts: [{ text: `[골든벨 문제]\n${questionText}` }],
+          },
+        ],
+        generationConfig: {
+          temperature: 0.1,
+          responseMimeType: 'application/json',
+          responseSchema: GOLDEN_BELL_SOLVER_RESPONSE_SCHEMA,
+        },
+      })
+
+      const parsed = JSON.parse(rawJson) as { agentAnswer?: string; evidenceQuote?: string }
+      const agentAnswer = parsed.agentAnswer?.trim() || UNKNOWN_KNOWLEDGE_ANSWER
+      const evidenceQuote = parsed.evidenceQuote?.trim() ?? ''
+      return { agentAnswer, evidenceQuote }
+    },
+
+    async gradeGoldenBellAnswer({ questionText, rubric, agentAnswer }) {
+      if (agentAnswer.includes(UNKNOWN_KNOWLEDGE_ANSWER)) {
+        return {
+          isCorrect: false,
+          aiFeedback: '지식 도감에 이 문제와 관련된 학습 내용이 아직 기록되어 있지 않습니다.',
+        }
+      }
+
+      const systemPrompt = buildGoldenBellGraderPrompt(questionText, rubric)
+      const rawJson = await callGenerateContent(options.dexModel, {
+        systemInstruction: {
+          parts: [{ text: systemPrompt }],
+        },
+        contents: [
+          {
+            role: 'user',
+            parts: [{ text: `[역켓몬 답안]\n${agentAnswer}` }],
+          },
+        ],
+        generationConfig: {
+          temperature: 0.1,
+          responseMimeType: 'application/json',
+          responseSchema: GOLDEN_BELL_GRADER_RESPONSE_SCHEMA,
+        },
+      })
+
+      const parsed = JSON.parse(rawJson) as { isCorrect?: boolean; aiFeedback?: string }
+      return {
+        isCorrect: Boolean(parsed.isCorrect),
+        aiFeedback:
+          parsed.aiFeedback?.trim() ||
+          (parsed.isCorrect ? '채점 기준에 부합하는 정답입니다.' : '채점 기준에 부족한 부분이 있습니다.'),
+      }
     },
   }
 }

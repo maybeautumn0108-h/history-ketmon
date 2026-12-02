@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { AlertCircle, BookMarked, Cloud, LogOut, MessageSquare, Sparkles, X } from 'lucide-react'
+import { AlarmClock, AlertCircle, BookMarked, Cloud, LogOut, MessageSquare, Sparkles, X } from 'lucide-react'
 import { ChatPanel } from './components/student/ChatPanel'
+import { GoldenBellSpectatorPanel } from './components/student/GoldenBellSpectatorPanel'
 import { KnowledgeDexPanel } from './components/student/KnowledgeDexPanel'
 import { RoomEntryScreen, type RoomEntryPayload } from './components/student/RoomEntryScreen'
 import { TeacherPortal } from './components/teacher/TeacherPortal'
+import { formatCountdown, useCountdown } from './hooks/useCountdown'
 import { useSpeechRecognition } from './hooks/useSpeechRecognition'
 import { useSpeechSynthesis } from './hooks/useSpeechSynthesis'
 import { getSupabaseClient, isLiveBackendConfigured } from './lib/supabase'
@@ -11,7 +13,9 @@ import { liveBackendService, mockChatService } from './services/chatService'
 import type {
   AgentMood,
   ChatMessage,
+  GoldenBellAnswer,
   KnowledgeDexItem,
+  RoomQuestion,
   RoomStatus,
   StudentSession,
 } from './types/yeokketmon'
@@ -99,6 +103,7 @@ export default function App() {
   )
 
   const [draft, setDraft] = useState('')
+  const [myGoldenBellAnswer, setMyGoldenBellAnswer] = useState<GoldenBellAnswer | null>(null)
   const [isJoining, setIsJoining] = useState(false)
   const [joinError, setJoinError] = useState<string | null>(null)
   const [apiError, setApiError] = useState<string | null>(null)
@@ -156,7 +161,56 @@ export default function App() {
     return () => window.clearTimeout(timer)
   }, [dexToast])
 
-  // Phase 2: Supabase Realtime 구독 (지식 도감 비동기 갱신 + 방 상태 실시간 동기화)
+  const emergencyRemainingSec = useCountdown(
+    session?.status === 'EMERGENCY_REVIEW' ? session.currentQuestion?.emergencyEndsAt : null,
+  )
+
+  // Load current Golden Bell answer for this student whenever questionId changes
+  useEffect(() => {
+    if (!session || session.mode !== 'live' || !session.currentQuestion?.id) {
+      setMyGoldenBellAnswer(null)
+      return
+    }
+    const supabase = getSupabaseClient()
+    if (!supabase) return
+
+    let active = true
+    const targetQuestionId = session.currentQuestion.id
+
+    supabase
+      .from('golden_bell_answers')
+      .select(
+        'id, room_id, student_id, question_id, agent_answer, evidence_quote, is_correct, ai_feedback, teacher_approved, created_at',
+      )
+      .eq('student_id', session.studentId)
+      .eq('question_id', targetQuestionId)
+      .maybeSingle()
+      .then(({ data }) => {
+        if (!active) return
+        if (!data) {
+          setMyGoldenBellAnswer(null)
+          return
+        }
+        setMyGoldenBellAnswer({
+          id: String(data.id),
+          roomId: String(data.room_id),
+          studentId: String(data.student_id),
+          questionId: String(data.question_id),
+          agentAnswer: String(data.agent_answer),
+          evidenceQuote: typeof data.evidence_quote === 'string' ? data.evidence_quote : '',
+          isCorrect: Boolean(data.is_correct),
+          aiFeedback: typeof data.ai_feedback === 'string' ? data.ai_feedback : '',
+          teacherApproved: Boolean(data.teacher_approved),
+          createdAt: String(data.created_at),
+        })
+      })
+
+    return () => {
+      active = false
+    }
+  }, [session?.studentId, session?.mode, session?.currentQuestion?.id])
+
+  // Phase 2 & 4: Supabase Realtime 구독 (지식 도감 비동기 갱신 + 방 상태/골든벨 문제 + 내 채점 결과 실시간 동기화)
   useEffect(() => {
     if (!session || session.mode !== 'live' || !session.roomId) return
     const supabase = getSupabaseClient()
@@ -219,6 +273,7 @@ export default function App() {
           const updatedRoom = payload.new as {
             status?: RoomStatus
             topic?: string
+            current_question?: RoomQuestion | null
           }
           setSession((prev) =>
             prev
@@ -226,9 +281,46 @@ export default function App() {
                   ...prev,
                   status: updatedRoom.status ?? prev.status,
                   topic: updatedRoom.topic ?? prev.topic,
+                  currentQuestion:
+                    updatedRoom.current_question !== undefined
+                      ? updatedRoom.current_question
+                      : prev.currentQuestion,
                 }
               : null,
           )
+          if (updatedRoom.status === 'GOLDEN_BELL') {
+            setMobileTab('chat')
+            setDexToast('골든벨 문제가 출제되었습니다! 내 역켓몬의 도전을 지켜보세요!')
+          } else if (updatedRoom.status === 'EMERGENCY_REVIEW') {
+            setMobileTab('chat')
+            setDexToast('1분 긴급 구술 보충 타임 시작! 부족한 지식을 빠르게 가르쳐 주세요!')
+          }
+        },
+      )
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'golden_bell_answers',
+          filter: `student_id=eq.${session.studentId}`,
+        },
+        (payload) => {
+          if (payload.eventType === 'INSERT' || payload.eventType === 'UPDATE') {
+            const row = payload.new as Record<string, unknown>
+            setMyGoldenBellAnswer({
+              id: String(row.id ?? ''),
+              roomId: String(row.room_id ?? ''),
+              studentId: String(row.student_id ?? ''),
+              questionId: String(row.question_id ?? ''),
+              agentAnswer: String(row.agent_answer ?? ''),
+              evidenceQuote: typeof row.evidence_quote === 'string' ? row.evidence_quote : '',
+              isCorrect: Boolean(row.is_correct),
+              aiFeedback: typeof row.ai_feedback === 'string' ? row.ai_feedback : '',
+              teacherApproved: Boolean(row.teacher_approved),
+              createdAt: typeof row.created_at === 'string' ? row.created_at : new Date().toISOString(),
+            })
+          }
         },
       )
       .subscribe()
@@ -263,6 +355,7 @@ export default function App() {
           turnCount: joined.student.turnCount,
           selfCorrectionCount: joined.student.selfCorrectionCount,
           status: joined.room.status,
+          currentQuestion: (joined.room.currentQuestion as RoomQuestion | null) ?? null,
           knowledgeDex: joined.student.knowledgeDex,
           mode: 'live',
         }
@@ -571,6 +664,24 @@ export default function App() {
         </div>
       </header>
 
+      {/* 1분 긴급 구술 보충 타임 실시간 카운트다운 배너 */}
+      {session.status === 'EMERGENCY_REVIEW' && (
+        <div className="bg-gradient-to-r from-rose-600 to-amber-600 text-white">
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 py-2.5 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-xs sm:text-sm font-extrabold">
+              <AlarmClock className="w-4 h-4 animate-bounce shrink-0" />
+              <span>
+                1분 긴급 구술 보충 타임! 빠뜨린 역사 개념을 말로 가르치고 우측 [지금 정리]를
+                눌러 주세요!
+              </span>
+            </div>
+            <span className="font-mono text-base sm:text-lg font-black px-3 py-0.5 rounded-xl bg-slate-950/30 border border-white/20">
+              {formatCountdown(emergencyRemainingSec)}
+            </span>
+          </div>
+        </div>
+      )}
+
       {/* API 오류 배너 */}
       {apiError && (
         <div className="max-w-7xl w-full mx-auto px-4 sm:px-6 pt-3">
@@ -637,29 +748,33 @@ export default function App() {
               mobileTab === 'chat' ? 'block' : 'hidden lg:block'
             }`}
           >
-            <ChatPanel
-              session={session}
-              messages={messages}
-              draft={draft}
-              onDraftChange={setDraft}
-              onSend={handleSend}
-              isSending={isSending}
-              mood={mood}
-              sttSupported={sttSupported}
-              isListening={isListening}
-              interimTranscript={interimTranscript}
-              sttError={sttError}
-              onClearSttError={clearSttError}
-              onStartListening={startListening}
-              onStopListening={stopListening}
-              ttsSupported={ttsSupported}
-              autoSpeak={autoSpeak}
-              isSpeaking={isSpeaking}
-              speakingMessageId={speakingMessageId}
-              onToggleAutoSpeak={toggleAutoSpeak}
-              onSpeakMessage={speak}
-              onStopSpeaking={stopSpeaking}
-            />
+            {session.status === 'GOLDEN_BELL' ? (
+              <GoldenBellSpectatorPanel session={session} myAnswer={myGoldenBellAnswer} />
+            ) : (
+              <ChatPanel
+                session={session}
+                messages={messages}
+                draft={draft}
+                onDraftChange={setDraft}
+                onSend={handleSend}
+                isSending={isSending}
+                mood={mood}
+                sttSupported={sttSupported}
+                isListening={isListening}
+                interimTranscript={interimTranscript}
+                sttError={sttError}
+                onClearSttError={clearSttError}
+                onStartListening={startListening}
+                onStopListening={stopListening}
+                ttsSupported={ttsSupported}
+                autoSpeak={autoSpeak}
+                isSpeaking={isSpeaking}
+                speakingMessageId={speakingMessageId}
+                onToggleAutoSpeak={toggleAutoSpeak}
+                onSpeakMessage={speak}
+                onStopSpeaking={stopSpeaking}
+              />
+            )}
           </div>
 
           <div

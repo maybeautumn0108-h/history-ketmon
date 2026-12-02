@@ -16,18 +16,22 @@ import {
   Plus,
   Radio,
   RefreshCw,
+  Trophy,
   Users,
 } from 'lucide-react'
 import { getSupabaseClient, signOutTeacher } from '../../lib/supabase'
 import { teacherService } from '../../services/teacherService'
 import type {
+  GoldenBellAnswer,
   KnowledgeDexItem,
   MonitoredStudent,
+  QuestionType,
   RoomStatus,
   TeacherRoom,
   TeacherUser,
 } from '../../types/yeokketmon'
 import { getEvolutionStage, YeokketmonAvatar } from '../student/YeokketmonAvatar'
+import { GoldenBellPanel } from './GoldenBellPanel'
 import { RoomFormModal } from './RoomFormModal'
 import { StudentDetailModal } from './StudentDetailModal'
 
@@ -87,6 +91,21 @@ function mapRealtimeStudentRow(row: Record<string, unknown>): MonitoredStudent {
   }
 }
 
+function mapRealtimeAnswerRow(row: Record<string, unknown>): GoldenBellAnswer {
+  return {
+    id: String(row.id ?? ''),
+    roomId: String(row.room_id ?? ''),
+    studentId: String(row.student_id ?? ''),
+    questionId: String(row.question_id ?? ''),
+    agentAnswer: String(row.agent_answer ?? ''),
+    evidenceQuote: typeof row.evidence_quote === 'string' ? row.evidence_quote : '',
+    isCorrect: Boolean(row.is_correct),
+    aiFeedback: typeof row.ai_feedback === 'string' ? row.ai_feedback : '',
+    teacherApproved: Boolean(row.teacher_approved),
+    createdAt: typeof row.created_at === 'string' ? row.created_at : new Date().toISOString(),
+  }
+}
+
 export function TeacherDashboard({
   user,
   onSignOut,
@@ -95,9 +114,13 @@ export function TeacherDashboard({
   const [rooms, setRooms] = useState<TeacherRoom[]>([])
   const [selectedRoomId, setSelectedRoomId] = useState<string | null>(null)
   const [students, setStudents] = useState<MonitoredStudent[]>([])
+  const [answers, setAnswers] = useState<GoldenBellAnswer[]>([])
+  const [activeTab, setActiveTab] = useState<'monitor' | 'golden-bell'>('monitor')
 
   const [isLoadingRooms, setIsLoadingRooms] = useState(true)
   const [isLoadingStudents, setIsLoadingStudents] = useState(false)
+  const [isEvaluatingGoldenBell, setIsEvaluatingGoldenBell] = useState(false)
+  const [isStartingEmergency, setIsStartingEmergency] = useState(false)
   const [isRealtimeConnected, setIsRealtimeConnected] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
@@ -140,8 +163,12 @@ export function TeacherDashboard({
     setIsLoadingStudents(true)
     setError(null)
     try {
-      const list = await teacherService.listRoomStudents(roomId)
+      const [list, gbAnswers] = await Promise.all([
+        teacherService.listRoomStudents(roomId),
+        teacherService.listGoldenBellAnswers(roomId),
+      ])
       setStudents(list)
+      setAnswers(gbAnswers)
       setRooms((prev) =>
         prev.map((r) => (r.id === roomId ? { ...r, studentCount: list.length } : r)),
       )
@@ -219,6 +246,26 @@ export function TeacherDashboard({
           }
         },
       )
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'golden_bell_answers',
+          filter: `room_id=eq.${selectedRoomId}`,
+        },
+        (payload) => {
+          if (payload.eventType === 'INSERT' || payload.eventType === 'UPDATE') {
+            const incoming = mapRealtimeAnswerRow(payload.new as Record<string, unknown>)
+            setAnswers((prev) => {
+              const exists = prev.some((a) => a.id === incoming.id)
+              return exists
+                ? prev.map((a) => (a.id === incoming.id ? incoming : a))
+                : [incoming, ...prev]
+            })
+          }
+        },
+      )
       .subscribe((status) => {
         setIsRealtimeConnected(status === 'SUBSCRIBED')
       })
@@ -264,6 +311,75 @@ export function TeacherDashboard({
     } finally {
       setIsUpdatingStatus(false)
     }
+  }
+
+  const handleEvaluateGoldenBell = async (payload: {
+    questionType: QuestionType
+    questionText: string
+    rubric: string
+  }) => {
+    if (!selectedRoom) return
+    setIsEvaluatingGoldenBell(true)
+    setError(null)
+    try {
+      const result = await teacherService.evaluateGoldenBell({
+        roomId: selectedRoom.id,
+        questionType: payload.questionType,
+        questionText: payload.questionText,
+        rubric: payload.rubric,
+      })
+
+      setRooms((prev) =>
+        prev.map((r) =>
+          r.id === selectedRoom.id
+            ? { ...r, status: 'GOLDEN_BELL', currentQuestion: result.question }
+            : r,
+        ),
+      )
+      setAnswers((prev) => {
+        const otherQuestions = prev.filter((a) => a.questionId !== result.question.id)
+        return [...result.answers, ...otherQuestions]
+      })
+      // Reload students to ensure updated HP is reflected immediately
+      const refreshedStudents = await teacherService.listRoomStudents(selectedRoom.id)
+      setStudents(refreshedStudents)
+    } finally {
+      setIsEvaluatingGoldenBell(false)
+    }
+  }
+
+  const handleStartEmergencyReview = async (durationSec = 60) => {
+    if (!selectedRoom) return
+    setIsStartingEmergency(true)
+    setError(null)
+    try {
+      const result = await teacherService.startEmergencyReview(selectedRoom.id, durationSec)
+      setRooms((prev) =>
+        prev.map((r) =>
+          r.id === selectedRoom.id
+            ? { ...r, status: result.status, currentQuestion: result.currentQuestion }
+            : r,
+        ),
+      )
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '긴급 보충 타임을 시작하지 못했습니다.')
+    } finally {
+      setIsStartingEmergency(false)
+    }
+  }
+
+  const handleUpdateAnswerVerdict = async (
+    answerId: string,
+    payload: { isCorrect: boolean; teacherApproved: boolean },
+  ) => {
+    setError(null)
+    const result = await teacherService.updateAnswerVerdict(answerId, payload)
+    setAnswers((prev) => prev.map((a) => (a.id === result.answer.id ? result.answer : a)))
+    setStudents((prev) =>
+      prev.map((s) =>
+        s.studentId === result.answer.studentId ? { ...s, hp: result.studentHp } : s,
+      ),
+    )
   }
 
   const handleCopy = async (type: 'code' | 'link') => {
@@ -576,6 +692,48 @@ export function TeacherDashboard({
                 </div>
               </section>
 
+              {/* 모드 전환 탭 (학급 모니터링 vs 골든벨 대결·전광판) */}
+              <div className="flex items-center gap-2 p-1.5 bg-white rounded-2xl border border-slate-200/90 shadow-2xs w-fit">
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('monitor')}
+                  className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-extrabold transition-all cursor-pointer ${
+                    activeTab === 'monitor'
+                      ? 'bg-slate-900 text-white shadow-xs'
+                      : 'text-slate-600 hover:bg-slate-100'
+                  }`}
+                >
+                  <Users className="w-3.5 h-3.5" />
+                  학급 실시간 모니터링 ({students.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('golden-bell')}
+                  className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-extrabold transition-all cursor-pointer ${
+                    activeTab === 'golden-bell'
+                      ? 'bg-gradient-to-r from-amber-500 to-orange-600 text-white shadow-xs'
+                      : 'text-slate-600 hover:bg-amber-50 hover:text-amber-900'
+                  }`}
+                >
+                  <Trophy className="w-3.5 h-3.5" />
+                  골든벨 대결 · 전광판
+                </button>
+              </div>
+
+              {activeTab === 'golden-bell' ? (
+                <GoldenBellPanel
+                  room={selectedRoom}
+                  students={students}
+                  answers={answers}
+                  isEvaluating={isEvaluatingGoldenBell}
+                  isStartingEmergency={isStartingEmergency}
+                  onEvaluate={handleEvaluateGoldenBell}
+                  onStartEmergencyReview={handleStartEmergencyReview}
+                  onResumeTeaching={() => handleStatusChange('TEACHING')}
+                  onUpdateVerdict={handleUpdateAnswerVerdict}
+                />
+              ) : (
+              <>
               {/* 학급 요약 지표 4종 */}
               <section className="grid grid-cols-2 sm:grid-cols-4 gap-3.5">
                 <div className="bg-white rounded-2xl border border-slate-200/90 p-4 shadow-2xs">
@@ -773,6 +931,8 @@ export function TeacherDashboard({
                   )}
                 </div>
               </section>
+              </>
+              )}
             </>
           )}
         </main>

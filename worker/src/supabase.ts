@@ -1,7 +1,9 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js'
 import type {
   ChatLogRow,
+  GoldenBellAnswerRow,
   KnowledgeDexItem,
+  RoomQuestion,
   RoomRow,
   RoomStatus,
   StudentRow,
@@ -45,6 +47,36 @@ export interface YeokketmonRepository {
     status?: RoomStatus
   }): Promise<TeacherRoomPayload>
   listRoomStudents?(roomId: string): Promise<StudentRow[]>
+  // Phase 4 Golden Bell operations
+  updateRoomGoldenBellState?(params: {
+    roomId: string
+    status: RoomStatus
+    currentQuestion: RoomQuestion | null
+  }): Promise<void>
+  upsertGoldenBellAnswers?(
+    rows: Array<{
+      room_id: string
+      student_id: string
+      question_id: string
+      agent_answer: string
+      evidence_quote: string | null
+      is_correct: boolean
+      ai_feedback: string
+      teacher_approved: boolean
+    }>,
+  ): Promise<GoldenBellAnswerRow[]>
+  listRoomGoldenBellAnswers?(roomId: string, questionId?: string): Promise<GoldenBellAnswerRow[]>
+  getGoldenBellAnswerWithContext?(answerId: string): Promise<{
+    answer: GoldenBellAnswerRow
+    room: RoomRow
+    student: StudentRow
+  } | null>
+  updateGoldenBellAnswerVerdict?(params: {
+    answerId: string
+    isCorrect: boolean
+    teacherApproved: boolean
+  }): Promise<GoldenBellAnswerRow>
+  updateStudentHp?(studentId: string, nextHp: number): Promise<void>
 }
 
 export function createSupabaseAdminClient(supabaseUrl: string, serviceRoleKey: string): SupabaseClient {
@@ -417,6 +449,127 @@ export function createSupabaseRepository(supabase: SupabaseClient): YeokketmonRe
         throw new Error(`Failed to list room students: ${error.message}`)
       }
       return (data as StudentRow[]) ?? []
+    },
+
+    async updateRoomGoldenBellState({ roomId, status, currentQuestion }): Promise<void> {
+      const { error } = await supabase
+        .from('rooms')
+        .update({
+          status,
+          current_question: currentQuestion,
+        })
+        .eq('id', roomId)
+
+      if (error) {
+        throw new Error(`Failed to update room golden bell state: ${error.message}`)
+      }
+    },
+
+    async upsertGoldenBellAnswers(rows): Promise<GoldenBellAnswerRow[]> {
+      if (rows.length === 0) return []
+      const { data, error } = await supabase
+        .from('golden_bell_answers')
+        .upsert(rows, { onConflict: 'room_id,student_id,question_id' })
+        .select(
+          'id, room_id, student_id, question_id, agent_answer, evidence_quote, is_correct, ai_feedback, teacher_approved, created_at',
+        )
+
+      if (error) {
+        throw new Error(`Failed to upsert golden bell answers: ${error.message}`)
+      }
+      return (data as GoldenBellAnswerRow[]) ?? []
+    },
+
+    async listRoomGoldenBellAnswers(roomId: string, questionId?: string): Promise<GoldenBellAnswerRow[]> {
+      let query = supabase
+        .from('golden_bell_answers')
+        .select(
+          'id, room_id, student_id, question_id, agent_answer, evidence_quote, is_correct, ai_feedback, teacher_approved, created_at',
+        )
+        .eq('room_id', roomId)
+        .order('created_at', { ascending: false })
+
+      if (questionId) {
+        query = query.eq('question_id', questionId)
+      }
+
+      const { data, error } = await query
+      if (error) {
+        throw new Error(`Failed to list golden bell answers: ${error.message}`)
+      }
+      return (data as GoldenBellAnswerRow[]) ?? []
+    },
+
+    async getGoldenBellAnswerWithContext(answerId: string) {
+      const { data: answerData, error: answerError } = await supabase
+        .from('golden_bell_answers')
+        .select(
+          'id, room_id, student_id, question_id, agent_answer, evidence_quote, is_correct, ai_feedback, teacher_approved, created_at',
+        )
+        .eq('id', answerId)
+        .maybeSingle()
+
+      if (answerError) {
+        throw new Error(`Failed to load answer: ${answerError.message}`)
+      }
+      if (!answerData) return null
+      const answer = answerData as GoldenBellAnswerRow
+
+      const [{ data: roomData, error: roomError }, { data: studentData, error: studentError }] =
+        await Promise.all([
+          supabase
+            .from('rooms')
+            .select('id, room_code, teacher_id, topic, hidden_keywords, status, current_question, created_at')
+            .eq('id', answer.room_id)
+            .maybeSingle(),
+          supabase
+            .from('students')
+            .select(
+              'id, room_id, auth_user_id, student_name, agent_name, hp, turn_count, self_correction_count, knowledge_dex, created_at',
+            )
+            .eq('id', answer.student_id)
+            .maybeSingle(),
+        ])
+
+      if (roomError || !roomData || studentError || !studentData) {
+        throw new Error('Failed to load room or student for golden bell answer')
+      }
+
+      return {
+        answer,
+        room: roomData as RoomRow,
+        student: studentData as StudentRow,
+      }
+    },
+
+    async updateGoldenBellAnswerVerdict({ answerId, isCorrect, teacherApproved }): Promise<GoldenBellAnswerRow> {
+      const { data, error } = await supabase
+        .from('golden_bell_answers')
+        .update({
+          is_correct: isCorrect,
+          teacher_approved: teacherApproved,
+        })
+        .eq('id', answerId)
+        .select(
+          'id, room_id, student_id, question_id, agent_answer, evidence_quote, is_correct, ai_feedback, teacher_approved, created_at',
+        )
+        .single()
+
+      if (error) {
+        throw new Error(`Failed to update golden bell verdict: ${error.message}`)
+      }
+      return data as GoldenBellAnswerRow
+    },
+
+    async updateStudentHp(studentId: string, nextHp: number): Promise<void> {
+      const { error } = await supabase
+        .from('students')
+        .update({ hp: Math.max(0, Math.min(3, nextHp)) })
+        .eq('id', studentId)
+
+      if (error) {
+        throw new Error(`Failed to update student HP: ${error.message}`)
+      }
     },
   }
 }

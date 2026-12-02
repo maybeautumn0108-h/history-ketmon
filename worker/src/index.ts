@@ -1,5 +1,11 @@
 import { handleChatTurn, handleFlushDex, handleJoinRoom, HttpError } from './chatHandler.ts'
 import { createGeminiClient } from './gemini.ts'
+import {
+  handleEvaluateGoldenBell,
+  handleListGoldenBellAnswers,
+  handleStartEmergencyReview,
+  handleUpdateAnswerVerdict,
+} from './goldenBellHandler.ts'
 import { createSupabaseAdminClient, createSupabaseRepository } from './supabase.ts'
 import {
   handleCreateTeacherRoom,
@@ -11,8 +17,11 @@ import {
 import type {
   ChatRequestBody,
   CreateRoomRequestBody,
+  EmergencyReviewRequestBody,
   FlushDexRequestBody,
+  GoldenBellEvaluateRequestBody,
   JoinRoomRequestBody,
+  UpdateAnswerVerdictRequestBody,
   UpdateRoomRequestBody,
 } from './types.ts'
 
@@ -215,6 +224,57 @@ export default {
           verifiedUser,
           decodeURIComponent(studentLogsMatch[1]),
           teacherCtx,
+        )
+        return jsonResponse(result, 200, corsHeaders)
+      }
+
+      // Phase 4 Golden Bell & Emergency Review endpoints
+      const goldenBellCtx = { repo, gemini, log: logInfo, logError }
+
+      if (request.method === 'POST' && url.pathname === '/api/golden-bell/evaluate') {
+        const body = await parseJsonBody<GoldenBellEvaluateRequestBody>(request)
+        const result = await handleEvaluateGoldenBell(verifiedUser, body, goldenBellCtx)
+        return jsonResponse(result, 200, corsHeaders)
+      }
+
+      const roomAnswersMatch = url.pathname.match(
+        /^\/api\/teacher\/rooms\/([^/]+)\/golden-bell-answers$/,
+      )
+      if (request.method === 'GET' && roomAnswersMatch) {
+        const questionId = url.searchParams.get('questionId') || undefined
+        const result = await handleListGoldenBellAnswers(
+          verifiedUser,
+          decodeURIComponent(roomAnswersMatch[1]),
+          questionId,
+          goldenBellCtx,
+        )
+        return jsonResponse(result, 200, corsHeaders)
+      }
+
+      const answerPatchMatch = url.pathname.match(/^\/api\/golden-bell\/answers\/([^/]+)$/)
+      if (request.method === 'PATCH' && answerPatchMatch) {
+        const body = await parseJsonBody<UpdateAnswerVerdictRequestBody>(request)
+        const result = await handleUpdateAnswerVerdict(
+          verifiedUser,
+          decodeURIComponent(answerPatchMatch[1]),
+          body,
+          goldenBellCtx,
+        )
+        return jsonResponse(result, 200, corsHeaders)
+      }
+
+      const emergencyMatch = url.pathname.match(
+        /^\/api\/teacher\/rooms\/([^/]+)\/emergency-review$/,
+      )
+      if (request.method === 'POST' && emergencyMatch) {
+        const body = await parseJsonBody<EmergencyReviewRequestBody>(request).catch(
+          () => ({}) as EmergencyReviewRequestBody,
+        )
+        const result = await handleStartEmergencyReview(
+          verifiedUser,
+          decodeURIComponent(emergencyMatch[1]),
+          body,
+          goldenBellCtx,
         )
         return jsonResponse(result, 200, corsHeaders)
       }

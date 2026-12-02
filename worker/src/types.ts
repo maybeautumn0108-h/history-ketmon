@@ -101,3 +101,46 @@ export interface UpdateRoomRequestBody {
   hiddenKeywords?: string[]
   status?: RoomStatus
 }
+
+export type QuestionType = '단답형' | '사료 해석형' | '서술형 인과 추론'
+
+export interface RoomQuestion {
+  id: string
+  type: QuestionType
+  text: string
+  rubric: string
+  timeLimitSec?: number
+  issuedAt: string
+  emergencyEndsAt?: string | null
+}
+
+export interface GoldenBellAnswerRow {
+  id: string
+  room_id: string
+  student_id: string
+  question_id: string
+  agent_answer: string
+  evidence_quote: string | null
+  is_correct: boolean | null
+  ai_feedback: string | null
+  teacher_approved: boolean
+  created_at: string
+}
+
+export interface GoldenBellEvaluateRequestBody {
+  roomId: string
+  questionId?: string
+  questionType?: QuestionType
+  questionText: string
+  rubric: string
+  timeLimitSec?: number
+}
+
+export interface UpdateAnswerVerdictRequestBody {
+  isCorrect?: boolean
+  teacherApproved?: boolean
+}
+
+export interface EmergencyReviewRequestBody {
+  durationSec?: number
+}

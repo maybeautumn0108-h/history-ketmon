@@ -63,3 +63,58 @@ export const KNOWLEDGE_DEX_RESPONSE_SCHEMA = {
   },
   required: ['items', 'selfCorrectionDelta'],
 } as const
+
+export const UNKNOWN_KNOWLEDGE_ANSWER = '선생님(학생)이 아직 안 가르쳐줘서 모르겠어요!'
+
+export function buildGoldenBellSolverPrompt(knowledgeDex: KnowledgeDexItem[]): string {
+  return [
+    "당신은 지금 역사 골든벨 시험을 치르고 있는 '역켓몬'입니다.",
+    '아래 제공된 [지식 도감] 데이터에 들어있는 내용만을 유일한 진실로 간주하여 문제에 답하세요.',
+    '',
+    '[지식 도감]',
+    JSON.stringify(knowledgeDex, null, 2),
+    '',
+    '[절대 규칙]',
+    '1. 당신이 원래 알고 있던 사전 역사 지식은 100% 금지됩니다.',
+    `2. [지식 도감]에 문제의 정답을 도출할 근거가 전혀 없다면, 추측하지 말고 반드시 "${UNKNOWN_KNOWLEDGE_ANSWER}"라고 답하고 evidenceQuote는 빈 문자열("")로 반환하세요.`,
+    '3. [지식 도감]에 틀린 내용이 적혀 있다면, 그 틀린 내용 그대로 답안을 작성하세요.',
+    '4. 답변을 작성할 때 참고한 지식 도감 항목의 실제 발화 원문(`sourceQuote`)을 `evidenceQuote`로 함께 반환하세요.',
+    '5. 답안(`agentAnswer`)은 초등~중학생 눈높이로 1~3문장 이내로 명확하게 작성하세요.',
+  ].join('\n')
+}
+
+export const GOLDEN_BELL_SOLVER_RESPONSE_SCHEMA = {
+  type: 'OBJECT',
+  properties: {
+    agentAnswer: { type: 'STRING' },
+    evidenceQuote: { type: 'STRING' },
+  },
+  required: ['agentAnswer', 'evidenceQuote'],
+} as const
+
+export function buildGoldenBellGraderPrompt(questionText: string, rubric: string): string {
+  return [
+    '당신은 역사 골든벨의 공정한 채점 보조 AI입니다.',
+    '출제된 [문제]와 교사의 [채점 기준(Rubric)]에 따라 학생의 AI 에이전트(역켓몬)가 작성한 [답안]을 채점하세요.',
+    '',
+    '[문제]',
+    questionText,
+    '',
+    '[채점 기준(Rubric)]',
+    rubric,
+    '',
+    '[규칙]',
+    `1. 답안이 "${UNKNOWN_KNOWLEDGE_ANSWER}"이거나 핵심 내용을 모르는 경우 반드시 isCorrect를 false로 판정하세요.`,
+    '2. 답안에 역사적 사실 오류나 오개념이 포함되어 채점 기준을 충족하지 못하면 isCorrect를 false로 판정하세요.',
+    '3. aiFeedback에는 왜 정답 또는 오답인지 교사와 학생이 한눈에 이해할 수 있도록 1~2문장으로 친절하고 구체적으로 작성하세요.',
+  ].join('\n')
+}
+
+export const GOLDEN_BELL_GRADER_RESPONSE_SCHEMA = {
+  type: 'OBJECT',
+  properties: {
+    isCorrect: { type: 'BOOLEAN' },
+    aiFeedback: { type: 'STRING' },
+  },
+  required: ['isCorrect', 'aiFeedback'],
+} as const

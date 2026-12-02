@@ -1,7 +1,10 @@
 import { getApiBaseUrl, getTeacherAccessToken } from '../lib/supabase'
 import type {
   ChatMessage,
+  GoldenBellAnswer,
   MonitoredStudent,
+  QuestionType,
+  RoomQuestion,
   RoomStatus,
   TeacherRoom,
 } from '../types/yeokketmon'
@@ -71,6 +74,61 @@ export const teacherService = {
     return teacherFetch<{ student: MonitoredStudent; chatLogs: ChatMessage[] }>(
       `/api/teacher/students/${encodeURIComponent(studentId)}/logs`,
       { method: 'GET' },
+    )
+  },
+
+  // Phase 4: Golden Bell & 1-Minute Emergency Review
+  async evaluateGoldenBell(payload: {
+    roomId: string
+    questionType: QuestionType
+    questionText: string
+    rubric: string
+    timeLimitSec?: number
+  }): Promise<{
+    question: RoomQuestion
+    answers: GoldenBellAnswer[]
+    evaluatedCount: number
+  }> {
+    return teacherFetch('/api/golden-bell/evaluate', {
+      method: 'POST',
+      body: payload,
+    })
+  },
+
+  async listGoldenBellAnswers(roomId: string, questionId?: string): Promise<GoldenBellAnswer[]> {
+    const query = questionId ? `?questionId=${encodeURIComponent(questionId)}` : ''
+    const data = await teacherFetch<{ answers: GoldenBellAnswer[] }>(
+      `/api/teacher/rooms/${encodeURIComponent(roomId)}/golden-bell-answers${query}`,
+      { method: 'GET' },
+    )
+    return data.answers
+  },
+
+  async updateAnswerVerdict(
+    answerId: string,
+    payload: { isCorrect?: boolean; teacherApproved?: boolean },
+  ): Promise<{ answer: GoldenBellAnswer; studentHp: number }> {
+    return teacherFetch(`/api/golden-bell/answers/${encodeURIComponent(answerId)}`, {
+      method: 'PATCH',
+      body: payload,
+    })
+  },
+
+  async startEmergencyReview(
+    roomId: string,
+    durationSec = 60,
+  ): Promise<{
+    status: 'EMERGENCY_REVIEW'
+    emergencyEndsAt: string
+    durationSec: number
+    currentQuestion: RoomQuestion
+  }> {
+    return teacherFetch(
+      `/api/teacher/rooms/${encodeURIComponent(roomId)}/emergency-review`,
+      {
+        method: 'POST',
+        body: { durationSec },
+      },
     )
   },
 }

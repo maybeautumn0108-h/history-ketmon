@@ -35,6 +35,7 @@ export interface StudentSession {
   turnCount: number
   selfCorrectionCount: number
   status: RoomStatus
+  currentQuestion?: RoomQuestion | null
   knowledgeDex: KnowledgeDexItem[]
   mode?: 'mock' | 'live'
 }
@@ -56,6 +57,31 @@ export interface ChatTurnResponse {
   selfCorrectionDelta: number
 }
 
+export type QuestionType = '단답형' | '사료 해석형' | '서술형 인과 추론'
+
+export interface RoomQuestion {
+  id: string
+  type: QuestionType
+  text: string
+  rubric: string
+  timeLimitSec?: number
+  issuedAt: string
+  emergencyEndsAt?: string | null
+}
+
+export interface GoldenBellAnswer {
+  id: string
+  roomId: string
+  studentId: string
+  questionId: string
+  agentAnswer: string
+  evidenceQuote: string
+  isCorrect: boolean
+  aiFeedback: string
+  teacherApproved: boolean
+  createdAt: string
+}
+
 export interface TeacherUser {
   id: string
   email: string
@@ -67,7 +93,7 @@ export interface TeacherRoom {
   topic: string
   hiddenKeywords: string[]
   status: RoomStatus
-  currentQuestion: Record<string, unknown> | null
+  currentQuestion: RoomQuestion | null
   studentCount: number
   createdAt: string
 }
