@@ -10,7 +10,7 @@ const apiBaseUrl =
 let cachedClient: SupabaseClient | null = null
 
 export function isLiveBackendConfigured(): boolean {
-  return Boolean(supabaseUrl && supabasePublishableKey && apiBaseUrl)
+  return Boolean(supabaseUrl && supabasePublishableKey)
 }
 
 export function getApiBaseUrl(): string {
