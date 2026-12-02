@@ -73,3 +73,31 @@ export interface DexExtractionResult {
   items: KnowledgeDexItem[]
   selfCorrectionDelta: number
 }
+
+export interface VerifiedAuthUser {
+  id: string
+  email: string | null
+  isAnonymous: boolean
+}
+
+export interface TeacherRoomPayload {
+  id: string
+  roomCode: string
+  topic: string
+  hiddenKeywords: string[]
+  status: RoomStatus
+  currentQuestion: Record<string, unknown> | null
+  studentCount: number
+  createdAt: string
+}
+
+export interface CreateRoomRequestBody {
+  topic: string
+  hiddenKeywords?: string[]
+}
+
+export interface UpdateRoomRequestBody {
+  topic?: string
+  hiddenKeywords?: string[]
+  status?: RoomStatus
+}

@@ -1,9 +1,19 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js'
-import type { ChatLogRow, KnowledgeDexItem, RoomRow, StudentRow } from './types.ts'
+import type {
+  ChatLogRow,
+  KnowledgeDexItem,
+  RoomRow,
+  RoomStatus,
+  StudentRow,
+  TeacherRoomPayload,
+  VerifiedAuthUser,
+} from './types.ts'
 
 export interface YeokketmonRepository {
   verifyAuthUserId(accessToken: string): Promise<string | null>
+  verifyAuthUser?(accessToken: string): Promise<VerifiedAuthUser | null>
   findRoomByCode(roomCode: string): Promise<RoomRow | null>
+  getRoomById?(roomId: string): Promise<RoomRow | null>
   getRoomHiddenKeywords(room: RoomRow): Promise<string[]>
   findOrCreateStudent(params: {
     roomId: string
@@ -20,6 +30,21 @@ export interface YeokketmonRepository {
     knowledgeDex: KnowledgeDexItem[]
     nextSelfCorrectionCount: number
   }): Promise<void>
+  // Phase 3 Teacher operations
+  listTeacherRooms?(teacherId: string): Promise<TeacherRoomPayload[]>
+  createTeacherRoom?(params: {
+    teacherId: string
+    roomCode: string
+    topic: string
+    hiddenKeywords: string[]
+  }): Promise<TeacherRoomPayload>
+  updateTeacherRoom?(params: {
+    roomId: string
+    topic?: string
+    hiddenKeywords?: string[]
+    status?: RoomStatus
+  }): Promise<TeacherRoomPayload>
+  listRoomStudents?(roomId: string): Promise<StudentRow[]>
 }
 
 export function createSupabaseAdminClient(supabaseUrl: string, serviceRoleKey: string): SupabaseClient {
@@ -32,13 +57,24 @@ export function createSupabaseAdminClient(supabaseUrl: string, serviceRoleKey: s
 }
 
 export function createSupabaseRepository(supabase: SupabaseClient): YeokketmonRepository {
+  async function verifyAuthUser(accessToken: string): Promise<VerifiedAuthUser | null> {
+    const { data, error } = await supabase.auth.getUser(accessToken)
+    if (error || !data.user) {
+      return null
+    }
+    return {
+      id: data.user.id,
+      email: data.user.email ?? null,
+      isAnonymous: Boolean(data.user.is_anonymous),
+    }
+  }
+
   return {
+    verifyAuthUser,
+
     async verifyAuthUserId(accessToken: string): Promise<string | null> {
-      const { data, error } = await supabase.auth.getUser(accessToken)
-      if (error || !data.user) {
-        return null
-      }
-      return data.user.id
+      const user = await verifyAuthUser(accessToken)
+      return user?.id ?? null
     },
 
     async findRoomByCode(roomCode: string): Promise<RoomRow | null> {
@@ -50,6 +86,19 @@ export function createSupabaseRepository(supabase: SupabaseClient): YeokketmonRe
 
       if (error) {
         throw new Error(`Failed to fetch room by code: ${error.message}`)
+      }
+      return (data as RoomRow | null) ?? null
+    },
+
+    async getRoomById(roomId: string): Promise<RoomRow | null> {
+      const { data, error } = await supabase
+        .from('rooms')
+        .select('id, room_code, teacher_id, topic, hidden_keywords, status, current_question, created_at')
+        .eq('id', roomId)
+        .maybeSingle()
+
+      if (error) {
+        throw new Error(`Failed to fetch room by id: ${error.message}`)
       }
       return (data as RoomRow | null) ?? null
     },
@@ -146,7 +195,6 @@ export function createSupabaseRepository(supabase: SupabaseClient): YeokketmonRe
         throw new Error(`Failed to fetch chat logs: ${error.message}`)
       }
 
-      // Return in chronological order (oldest -> newest)
       return ((data as ChatLogRow[]) ?? []).reverse()
     },
 
@@ -192,6 +240,183 @@ export function createSupabaseRepository(supabase: SupabaseClient): YeokketmonRe
       if (error) {
         throw new Error(`Failed to update knowledge_dex: ${error.message}`)
       }
+    },
+
+    async listTeacherRooms(teacherId: string): Promise<TeacherRoomPayload[]> {
+      const { data: roomsData, error: roomsError } = await supabase
+        .from('rooms')
+        .select('id, room_code, teacher_id, topic, hidden_keywords, status, current_question, created_at')
+        .eq('teacher_id', teacherId)
+        .order('created_at', { ascending: false })
+
+      if (roomsError) {
+        throw new Error(`Failed to list teacher rooms: ${roomsError.message}`)
+      }
+
+      const rooms = (roomsData as RoomRow[]) ?? []
+      if (rooms.length === 0) return []
+
+      const roomIds = rooms.map((r) => r.id)
+      const [{ data: secretsData }, { data: studentsData }] = await Promise.all([
+        supabase.from('room_secrets').select('room_id, hidden_keywords').in('room_id', roomIds),
+        supabase.from('students').select('id, room_id').in('room_id', roomIds),
+      ])
+
+      const secretsMap = new Map<string, string[]>()
+      for (const row of (secretsData as Array<{ room_id: string; hidden_keywords: string[] }> | null) ?? []) {
+        secretsMap.set(row.room_id, Array.isArray(row.hidden_keywords) ? row.hidden_keywords : [])
+      }
+
+      const countsMap = new Map<string, number>()
+      for (const row of (studentsData as Array<{ id: string; room_id: string }> | null) ?? []) {
+        countsMap.set(row.room_id, (countsMap.get(row.room_id) ?? 0) + 1)
+      }
+
+      return rooms.map((room) => {
+        const secretKeywords = secretsMap.get(room.id)
+        const hiddenKeywords =
+          secretKeywords && secretKeywords.length > 0
+            ? secretKeywords
+            : Array.isArray(room.hidden_keywords)
+              ? room.hidden_keywords
+              : []
+
+        return {
+          id: room.id,
+          roomCode: room.room_code,
+          topic: room.topic,
+          hiddenKeywords,
+          status: room.status,
+          currentQuestion: room.current_question,
+          studentCount: countsMap.get(room.id) ?? 0,
+          createdAt: room.created_at,
+        }
+      })
+    },
+
+    async createTeacherRoom({ teacherId, roomCode, topic, hiddenKeywords }): Promise<TeacherRoomPayload> {
+      // Keep rooms.hidden_keywords empty so Realtime rooms broadcasts never leak secrets to students
+      const { data: roomData, error: roomError } = await supabase
+        .from('rooms')
+        .insert({
+          room_code: roomCode,
+          teacher_id: teacherId,
+          topic,
+          hidden_keywords: [],
+          status: 'TEACHING',
+        })
+        .select('id, room_code, teacher_id, topic, hidden_keywords, status, current_question, created_at')
+        .single()
+
+      if (roomError) {
+        throw new Error(`Failed to create room: ${roomError.message}`)
+      }
+
+      const room = roomData as RoomRow
+      const { error: secretError } = await supabase.from('room_secrets').upsert(
+        {
+          room_id: room.id,
+          hidden_keywords: hiddenKeywords,
+          updated_at: new Date().toISOString(),
+        },
+        { onConflict: 'room_id' },
+      )
+
+      if (secretError) {
+        throw new Error(`Failed to store room secrets: ${secretError.message}`)
+      }
+
+      return {
+        id: room.id,
+        roomCode: room.room_code,
+        topic: room.topic,
+        hiddenKeywords,
+        status: room.status,
+        currentQuestion: room.current_question,
+        studentCount: 0,
+        createdAt: room.created_at,
+      }
+    },
+
+    async updateTeacherRoom({ roomId, topic, hiddenKeywords, status }): Promise<TeacherRoomPayload> {
+      const roomUpdate: Partial<Pick<RoomRow, 'topic' | 'status'>> = {}
+      if (topic !== undefined) roomUpdate.topic = topic
+      if (status !== undefined) roomUpdate.status = status
+
+      if (Object.keys(roomUpdate).length > 0) {
+        const { error: updateError } = await supabase
+          .from('rooms')
+          .update(roomUpdate)
+          .eq('id', roomId)
+
+        if (updateError) {
+          throw new Error(`Failed to update room: ${updateError.message}`)
+        }
+      }
+
+      if (hiddenKeywords !== undefined) {
+        const { error: secretError } = await supabase.from('room_secrets').upsert(
+          {
+            room_id: roomId,
+            hidden_keywords: hiddenKeywords,
+            updated_at: new Date().toISOString(),
+          },
+          { onConflict: 'room_id' },
+        )
+
+        if (secretError) {
+          throw new Error(`Failed to update room secrets: ${secretError.message}`)
+        }
+      }
+
+      const [{ data: roomData, error: fetchError }, { data: secretData }, { count }] =
+        await Promise.all([
+          supabase
+            .from('rooms')
+            .select('id, room_code, teacher_id, topic, hidden_keywords, status, current_question, created_at')
+            .eq('id', roomId)
+            .single(),
+          supabase.from('room_secrets').select('hidden_keywords').eq('room_id', roomId).maybeSingle(),
+          supabase.from('students').select('id', { count: 'exact', head: true }).eq('room_id', roomId),
+        ])
+
+      if (fetchError || !roomData) {
+        throw new Error(`Failed to reload room: ${fetchError?.message ?? 'not found'}`)
+      }
+
+      const room = roomData as RoomRow
+      const keywords =
+        secretData && Array.isArray(secretData.hidden_keywords)
+          ? (secretData.hidden_keywords as string[])
+          : Array.isArray(room.hidden_keywords)
+            ? room.hidden_keywords
+            : []
+
+      return {
+        id: room.id,
+        roomCode: room.room_code,
+        topic: room.topic,
+        hiddenKeywords: keywords,
+        status: room.status,
+        currentQuestion: room.current_question,
+        studentCount: count ?? 0,
+        createdAt: room.created_at,
+      }
+    },
+
+    async listRoomStudents(roomId: string): Promise<StudentRow[]> {
+      const { data, error } = await supabase
+        .from('students')
+        .select(
+          'id, room_id, auth_user_id, student_name, agent_name, hp, turn_count, self_correction_count, knowledge_dex, created_at',
+        )
+        .eq('room_id', roomId)
+        .order('created_at', { ascending: true })
+
+      if (error) {
+        throw new Error(`Failed to list room students: ${error.message}`)
+      }
+      return (data as StudentRow[]) ?? []
     },
   }
 }

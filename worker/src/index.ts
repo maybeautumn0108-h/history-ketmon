@@ -1,13 +1,26 @@
 import { handleChatTurn, handleFlushDex, handleJoinRoom, HttpError } from './chatHandler.ts'
 import { createGeminiClient } from './gemini.ts'
 import { createSupabaseAdminClient, createSupabaseRepository } from './supabase.ts'
-import type { ChatRequestBody, FlushDexRequestBody, JoinRoomRequestBody } from './types.ts'
+import {
+  handleCreateTeacherRoom,
+  handleGetStudentLogs,
+  handleListRoomStudents,
+  handleListTeacherRooms,
+  handleUpdateTeacherRoom,
+} from './teacherHandler.ts'
+import type {
+  ChatRequestBody,
+  CreateRoomRequestBody,
+  FlushDexRequestBody,
+  JoinRoomRequestBody,
+  UpdateRoomRequestBody,
+} from './types.ts'
 
 function matchesOriginPattern(origin: string, pattern: string): boolean {
   if (pattern === '*') return true
   if (pattern === origin) return true
   if (pattern.startsWith('https://*.')) {
-    const suffix = pattern.slice('https://*'.length) // e.g. ".history-ketmon.pages.dev"
+    const suffix = pattern.slice('https://*'.length)
     return origin.startsWith('https://') && origin.endsWith(suffix)
   }
   return false
@@ -30,7 +43,7 @@ function resolveCorsOrigin(request: Request, allowedOriginsRaw: string): string 
 function buildCorsHeaders(request: Request, allowedOriginsRaw: string): HeadersInit {
   return {
     'Access-Control-Allow-Origin': resolveCorsOrigin(request, allowedOriginsRaw),
-    'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+    'Access-Control-Allow-Methods': 'GET, POST, PATCH, OPTIONS',
     'Access-Control-Allow-Headers': 'Content-Type, Authorization',
     Vary: 'Origin',
   }
@@ -119,8 +132,8 @@ export default {
 
       const supabase = createSupabaseAdminClient(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY)
       const repo = createSupabaseRepository(supabase)
-      const authUserId = await repo.verifyAuthUserId(accessToken)
-      if (!authUserId) {
+      const verifiedUser = repo.verifyAuthUser ? await repo.verifyAuthUser(accessToken) : null
+      if (!verifiedUser) {
         throw new HttpError(401, '유효하지 않거나 만료된 Supabase 세션입니다.')
       }
 
@@ -141,21 +154,68 @@ export default {
         logError,
       }
 
+      // Student endpoints
       if (request.method === 'POST' && url.pathname === '/api/rooms/join') {
         const body = await parseJsonBody<JoinRoomRequestBody>(request)
-        const result = await handleJoinRoom(authUserId, body, handlerCtx)
+        const result = await handleJoinRoom(verifiedUser.id, body, handlerCtx)
         return jsonResponse(result, 200, corsHeaders)
       }
 
       if (request.method === 'POST' && url.pathname === '/api/chat') {
         const body = await parseJsonBody<ChatRequestBody>(request)
-        const result = await handleChatTurn(authUserId, body, handlerCtx)
+        const result = await handleChatTurn(verifiedUser.id, body, handlerCtx)
         return jsonResponse(result, 200, corsHeaders)
       }
 
       if (request.method === 'POST' && url.pathname === '/api/dex/flush') {
         const body = await parseJsonBody<FlushDexRequestBody>(request)
-        const result = await handleFlushDex(authUserId, body, handlerCtx)
+        const result = await handleFlushDex(verifiedUser.id, body, handlerCtx)
+        return jsonResponse(result, 200, corsHeaders)
+      }
+
+      // Phase 3 Teacher endpoints
+      const teacherCtx = { repo, log: logInfo }
+
+      if (request.method === 'GET' && url.pathname === '/api/teacher/rooms') {
+        const result = await handleListTeacherRooms(verifiedUser, teacherCtx)
+        return jsonResponse(result, 200, corsHeaders)
+      }
+
+      if (request.method === 'POST' && url.pathname === '/api/teacher/rooms') {
+        const body = await parseJsonBody<CreateRoomRequestBody>(request)
+        const result = await handleCreateTeacherRoom(verifiedUser, body, teacherCtx)
+        return jsonResponse(result, 201, corsHeaders)
+      }
+
+      const roomStudentsMatch = url.pathname.match(/^\/api\/teacher\/rooms\/([^/]+)\/students$/)
+      if (request.method === 'GET' && roomStudentsMatch) {
+        const result = await handleListRoomStudents(
+          verifiedUser,
+          decodeURIComponent(roomStudentsMatch[1]),
+          teacherCtx,
+        )
+        return jsonResponse(result, 200, corsHeaders)
+      }
+
+      const roomPatchMatch = url.pathname.match(/^\/api\/teacher\/rooms\/([^/]+)$/)
+      if (request.method === 'PATCH' && roomPatchMatch) {
+        const body = await parseJsonBody<UpdateRoomRequestBody>(request)
+        const result = await handleUpdateTeacherRoom(
+          verifiedUser,
+          decodeURIComponent(roomPatchMatch[1]),
+          body,
+          teacherCtx,
+        )
+        return jsonResponse(result, 200, corsHeaders)
+      }
+
+      const studentLogsMatch = url.pathname.match(/^\/api\/teacher\/students\/([^/]+)\/logs$/)
+      if (request.method === 'GET' && studentLogsMatch) {
+        const result = await handleGetStudentLogs(
+          verifiedUser,
+          decodeURIComponent(studentLogsMatch[1]),
+          teacherCtx,
+        )
         return jsonResponse(result, 200, corsHeaders)
       }
 

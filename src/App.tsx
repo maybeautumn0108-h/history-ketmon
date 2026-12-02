@@ -3,6 +3,7 @@ import { AlertCircle, BookMarked, Cloud, LogOut, MessageSquare, Sparkles, X } fr
 import { ChatPanel } from './components/student/ChatPanel'
 import { KnowledgeDexPanel } from './components/student/KnowledgeDexPanel'
 import { RoomEntryScreen, type RoomEntryPayload } from './components/student/RoomEntryScreen'
+import { TeacherPortal } from './components/teacher/TeacherPortal'
 import { useSpeechRecognition } from './hooks/useSpeechRecognition'
 import { useSpeechSynthesis } from './hooks/useSpeechSynthesis'
 import { getSupabaseClient, isLiveBackendConfigured } from './lib/supabase'
@@ -59,9 +60,37 @@ const ROOM_STATUS_BADGE: Record<RoomStatus, { label: string; className: string }
   },
 }
 
+function getInitialRoute(): 'student' | 'teacher' {
+  if (typeof window === 'undefined') return 'student'
+  return window.location.pathname.startsWith('/teacher') ? 'teacher' : 'student'
+}
+
+function getRoomCodeFromQuery(): string {
+  if (typeof window === 'undefined') return 'HIST01'
+  const param = new URLSearchParams(window.location.search).get('room')
+  const cleaned = param?.trim().toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6)
+  return cleaned && cleaned.length === 6 ? cleaned : 'HIST01'
+}
+
 export default function App() {
+  const [route, setRoute] = useState<'student' | 'teacher'>(getInitialRoute)
+  const initialRoomCode = useMemo(() => getRoomCodeFromQuery(), [])
   const isLiveMode = useMemo(() => isLiveBackendConfigured(), [])
   const initial = useMemo(() => loadPersistedState(), [])
+
+  const navigateTo = useCallback((target: 'student' | 'teacher') => {
+    const nextPath = target === 'teacher' ? '/teacher' : '/'
+    if (window.location.pathname !== nextPath) {
+      window.history.pushState({}, '', nextPath)
+    }
+    setRoute(target)
+  }, [])
+
+  useEffect(() => {
+    const handlePopState = () => setRoute(getInitialRoute())
+    window.addEventListener('popstate', handlePopState)
+    return () => window.removeEventListener('popstate', handlePopState)
+  }, [])
 
   const [session, setSession] = useState<StudentSession | null>(initial?.session ?? null)
   const [messages, setMessages] = useState<ChatMessage[]>(initial?.messages ?? [])
@@ -466,13 +495,19 @@ export default function App() {
     }
   }
 
+  if (route === 'teacher') {
+    return <TeacherPortal onBackToStudent={() => navigateTo('student')} />
+  }
+
   if (!session) {
     return (
       <RoomEntryScreen
         isLiveMode={isLiveMode}
+        initialRoomCode={initialRoomCode}
         isJoining={isJoining}
         externalError={joinError}
         onJoin={handleJoinRoom}
+        onOpenTeacherPortal={() => navigateTo('teacher')}
       />
     )
   }

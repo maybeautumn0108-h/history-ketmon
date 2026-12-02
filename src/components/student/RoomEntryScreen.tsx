@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from 'react'
-import { ArrowRight, BookOpen, Cloud, Loader2, Mic, Sparkles } from 'lucide-react'
+import { ArrowRight, BookOpen, Cloud, GraduationCap, Loader2, Mic, Sparkles } from 'lucide-react'
 import { YeokketmonAvatar } from './YeokketmonAvatar'
 
 export interface RoomEntryPayload {
@@ -11,9 +11,11 @@ export interface RoomEntryPayload {
 
 interface RoomEntryScreenProps {
   isLiveMode: boolean
+  initialRoomCode?: string
   isJoining?: boolean
   externalError?: string | null
   onJoin: (payload: RoomEntryPayload) => void | Promise<void>
+  onOpenTeacherPortal?: () => void
 }
 
 const SAMPLE_AGENT_NAMES = ['역사알이', '도감몬', '호기심이', '두루마리']
@@ -25,11 +27,13 @@ const SAMPLE_TOPICS = [
 
 export function RoomEntryScreen({
   isLiveMode,
+  initialRoomCode = 'HIST01',
   isJoining = false,
   externalError = null,
   onJoin,
+  onOpenTeacherPortal,
 }: RoomEntryScreenProps) {
-  const [roomCode, setRoomCode] = useState('HIST01')
+  const [roomCode, setRoomCode] = useState(initialRoomCode)
   const [topic, setTopic] = useState(SAMPLE_TOPICS[0])
   const [studentName, setStudentName] = useState('')
   const [agentName, setAgentName] = useState('역사알이')
@@ -125,11 +129,23 @@ export function RoomEntryScreen({
         {/* 우측 입장 폼 */}
         <form onSubmit={handleSubmit} className="lg:col-span-3 p-7 sm:p-9 flex flex-col justify-between gap-6">
           <div className="space-y-5">
-            <div>
-              <h2 className="text-xl font-bold text-slate-900">수업 방 입장 및 역켓몬 생성</h2>
-              <p className="text-sm text-slate-500 mt-1">
-                선생님이 알려준 6자리 방 코드와 이름을 입력하면 나만의 역켓몬이 태어납니다.
-              </p>
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h2 className="text-xl font-bold text-slate-900">수업 방 입장 및 역켓몬 생성</h2>
+                <p className="text-sm text-slate-500 mt-1">
+                  선생님이 알려준 6자리 방 코드와 이름을 입력하면 나만의 역켓몬이 태어납니다.
+                </p>
+              </div>
+              {onOpenTeacherPortal && (
+                <button
+                  type="button"
+                  onClick={onOpenTeacherPortal}
+                  className="inline-flex items-center gap-1.5 text-xs font-bold px-3 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white shadow-2xs transition-colors cursor-pointer shrink-0"
+                >
+                  <GraduationCap className="w-3.5 h-3.5 text-amber-300" />
+                  교사 대시보드
+                </button>
+              )}
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">

@@ -55,3 +55,32 @@ export interface ChatTurnResponse {
   updatedKnowledgeDex: KnowledgeDexItem[]
   selfCorrectionDelta: number
 }
+
+export interface TeacherUser {
+  id: string
+  email: string
+}
+
+export interface TeacherRoom {
+  id: string
+  roomCode: string
+  topic: string
+  hiddenKeywords: string[]
+  status: RoomStatus
+  currentQuestion: Record<string, unknown> | null
+  studentCount: number
+  createdAt: string
+}
+
+export interface MonitoredStudent {
+  studentId: string
+  roomId: string
+  studentName: string
+  agentName: string
+  hp: number
+  maxHp: number
+  turnCount: number
+  selfCorrectionCount: number
+  knowledgeDex: KnowledgeDexItem[]
+  createdAt: string
+}
