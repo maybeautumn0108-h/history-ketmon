@@ -3,6 +3,16 @@ import { createGeminiClient } from './gemini.ts'
 import { createSupabaseAdminClient, createSupabaseRepository } from './supabase.ts'
 import type { ChatRequestBody, FlushDexRequestBody, JoinRoomRequestBody } from './types.ts'
 
+function matchesOriginPattern(origin: string, pattern: string): boolean {
+  if (pattern === '*') return true
+  if (pattern === origin) return true
+  if (pattern.startsWith('https://*.')) {
+    const suffix = pattern.slice('https://*'.length) // e.g. ".history-ketmon.pages.dev"
+    return origin.startsWith('https://') && origin.endsWith(suffix)
+  }
+  return false
+}
+
 function resolveCorsOrigin(request: Request, allowedOriginsRaw: string): string {
   const requestOrigin = request.headers.get('Origin') ?? ''
   const allowedList = allowedOriginsRaw
@@ -11,7 +21,9 @@ function resolveCorsOrigin(request: Request, allowedOriginsRaw: string): string 
     .filter(Boolean)
 
   if (allowedList.includes('*')) return '*'
-  if (requestOrigin && allowedList.includes(requestOrigin)) return requestOrigin
+  if (requestOrigin && allowedList.some((pattern) => matchesOriginPattern(requestOrigin, pattern))) {
+    return requestOrigin
+  }
   return allowedList[0] ?? '*'
 }
 

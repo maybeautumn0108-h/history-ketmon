@@ -17,7 +17,7 @@
     }
   },
   "vars": {
-    "ALLOWED_ORIGIN": "http://localhost:5173",
+    "ALLOWED_ORIGIN": "https://history-ketmon.pages.dev,https://*.history-ketmon.pages.dev,http://localhost:5173",
     "GEMINI_CHAT_MODEL": "gemini-2.5-flash",
     "GEMINI_DEX_MODEL": "gemini-2.5-flash"
   }
