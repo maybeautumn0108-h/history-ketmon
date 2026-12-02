@@ -25,6 +25,7 @@ export type AgentMood = 'idle' | 'listening' | 'thinking' | 'speaking'
 
 export interface StudentSession {
   studentId: string
+  roomId?: string
   roomCode: string
   topic: string
   studentName: string
@@ -35,6 +36,7 @@ export interface StudentSession {
   selfCorrectionCount: number
   status: RoomStatus
   knowledgeDex: KnowledgeDexItem[]
+  mode?: 'mock' | 'live'
 }
 
 export interface ChatTurnRequest {

@@ -1,0 +1,166 @@
+import { handleChatTurn, handleFlushDex, handleJoinRoom, HttpError } from './chatHandler.ts'
+import { createGeminiClient } from './gemini.ts'
+import { createSupabaseAdminClient, createSupabaseRepository } from './supabase.ts'
+import type { ChatRequestBody, FlushDexRequestBody, JoinRoomRequestBody } from './types.ts'
+
+function resolveCorsOrigin(request: Request, allowedOriginsRaw: string): string {
+  const requestOrigin = request.headers.get('Origin') ?? ''
+  const allowedList = allowedOriginsRaw
+    .split(',')
+    .map((o) => o.trim())
+    .filter(Boolean)
+
+  if (allowedList.includes('*')) return '*'
+  if (requestOrigin && allowedList.includes(requestOrigin)) return requestOrigin
+  return allowedList[0] ?? '*'
+}
+
+function buildCorsHeaders(request: Request, allowedOriginsRaw: string): HeadersInit {
+  return {
+    'Access-Control-Allow-Origin': resolveCorsOrigin(request, allowedOriginsRaw),
+    'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+    Vary: 'Origin',
+  }
+}
+
+function jsonResponse(
+  data: unknown,
+  status: number,
+  corsHeaders: HeadersInit,
+): Response {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: {
+      'Content-Type': 'application/json; charset=utf-8',
+      ...corsHeaders,
+    },
+  })
+}
+
+function extractBearerToken(request: Request): string | null {
+  const header = request.headers.get('Authorization')
+  if (!header) return null
+  const [scheme, token] = header.split(' ')
+  if (scheme?.toLowerCase() !== 'bearer' || !token?.trim()) return null
+  return token.trim()
+}
+
+async function parseJsonBody<T>(request: Request): Promise<T> {
+  try {
+    return (await request.json()) as T
+  } catch {
+    throw new HttpError(400, '유효한 JSON 요청 본문이 필요합니다.')
+  }
+}
+
+function logInfo(event: string, data: Record<string, unknown> = {}) {
+  console.log(JSON.stringify({ level: 'info', event, ...data }))
+}
+
+function logError(event: string, error: unknown, data: Record<string, unknown> = {}) {
+  console.error(
+    JSON.stringify({
+      level: 'error',
+      event,
+      message: error instanceof Error ? error.message : String(error),
+      ...data,
+    }),
+  )
+}
+
+export default {
+  async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+    const corsHeaders = buildCorsHeaders(request, env.ALLOWED_ORIGIN || '*')
+
+    if (request.method === 'OPTIONS') {
+      return new Response(null, { status: 204, headers: corsHeaders })
+    }
+
+    const url = new URL(request.url)
+
+    if (request.method === 'GET' && url.pathname === '/api/health') {
+      return jsonResponse(
+        {
+          ok: true,
+          service: 'yeokketmon-api',
+          hasGeminiKey: Boolean(env.GEMINI_API_KEY),
+          hasSupabaseConfig: Boolean(env.SUPABASE_URL && env.SUPABASE_SERVICE_ROLE_KEY),
+        },
+        200,
+        corsHeaders,
+      )
+    }
+
+    try {
+      if (!env.GEMINI_API_KEY || !env.SUPABASE_URL || !env.SUPABASE_SERVICE_ROLE_KEY) {
+        throw new HttpError(
+          503,
+          'Worker 환경 변수(GEMINI_API_KEY, SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY)가 설정되지 않았습니다.',
+        )
+      }
+
+      const accessToken = extractBearerToken(request)
+      if (!accessToken) {
+        throw new HttpError(401, '인증 토큰(Authorization Bearer)이 필요합니다.')
+      }
+
+      const supabase = createSupabaseAdminClient(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY)
+      const repo = createSupabaseRepository(supabase)
+      const authUserId = await repo.verifyAuthUserId(accessToken)
+      if (!authUserId) {
+        throw new HttpError(401, '유효하지 않거나 만료된 Supabase 세션입니다.')
+      }
+
+      const gemini = createGeminiClient({
+        apiKey: env.GEMINI_API_KEY,
+        chatModel: env.GEMINI_CHAT_MODEL || 'gemini-2.5-flash',
+        dexModel: env.GEMINI_DEX_MODEL || 'gemini-2.5-flash',
+      })
+
+      const handlerCtx = {
+        repo,
+        gemini,
+        // Never destructure ctx.waitUntil; always invoke with ctx as receiver
+        scheduleBackground: (promise: Promise<unknown>) => {
+          ctx.waitUntil(promise)
+        },
+        log: logInfo,
+        logError,
+      }
+
+      if (request.method === 'POST' && url.pathname === '/api/rooms/join') {
+        const body = await parseJsonBody<JoinRoomRequestBody>(request)
+        const result = await handleJoinRoom(authUserId, body, handlerCtx)
+        return jsonResponse(result, 200, corsHeaders)
+      }
+
+      if (request.method === 'POST' && url.pathname === '/api/chat') {
+        const body = await parseJsonBody<ChatRequestBody>(request)
+        const result = await handleChatTurn(authUserId, body, handlerCtx)
+        return jsonResponse(result, 200, corsHeaders)
+      }
+
+      if (request.method === 'POST' && url.pathname === '/api/dex/flush') {
+        const body = await parseJsonBody<FlushDexRequestBody>(request)
+        const result = await handleFlushDex(authUserId, body, handlerCtx)
+        return jsonResponse(result, 200, corsHeaders)
+      }
+
+      return jsonResponse({ error: 'Not Found' }, 404, corsHeaders)
+    } catch (error) {
+      if (error instanceof HttpError) {
+        return jsonResponse({ error: error.message }, error.status, corsHeaders)
+      }
+      logError('unhandled_request_error', error, {
+        method: request.method,
+        path: url.pathname,
+      })
+      return jsonResponse(
+        { error: '요청을 처리하는 중 서버 오류가 발생했습니다.' },
+        500,
+        corsHeaders,
+      )
+    }
+  },
+} satisfies ExportedHandler<Env>

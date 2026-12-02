@@ -1,8 +1,11 @@
+import { ensureAnonymousAccessToken, getApiBaseUrl } from '../lib/supabase'
 import type {
+  ChatMessage,
   ChatTurnRequest,
   ChatTurnResponse,
   KnowledgeCategory,
   KnowledgeDexItem,
+  RoomStatus,
 } from '../types/yeokketmon'
 
 const CORRECTION_PATTERNS = ['아니', '틀렸', '잘못', '사실은', '고쳐', '수정', '바꿔', '말고']
@@ -102,8 +105,7 @@ export interface ChatService {
 }
 
 /**
- * Phase 1 로컬 테스트용 Mock 어댑터.
- * Phase 2에서 Cloudflare Workers `POST /api/chat` 호출로 교체한다.
+ * Phase 1 로컬 체험용 Mock 어댑터 (환경 변수가 비어 있을 때 자동 사용)
  */
 export const mockChatService: ChatService = {
   async sendMessage(req: ChatTurnRequest): Promise<ChatTurnResponse> {
@@ -118,7 +120,6 @@ export const mockChatService: ChatService = {
       ? `아하! 내가 잘못 기억하고 있었구나. "${snippet}"라고 다시 고쳐서 기억할게! 그럼 ${followUp}`
       : `우와, "${snippet}"라고 기억해 뒀어! 나는 아직 역사를 하나도 몰라서 더 궁금해. ${followUp}`
 
-    // 명세서 5장 규칙: 3턴마다(또는 자가 수정 발화 시 즉시) 지식 도감 갱신 시뮬레이션
     const shouldExtract = nextTurnCount % 3 === 0 || (correction && req.existingKnowledgeDex.length > 0)
 
     if (!shouldExtract) {
@@ -161,5 +162,75 @@ export const mockChatService: ChatService = {
       updatedKnowledgeDex: items,
       selfCorrectionDelta,
     }
+  },
+}
+
+// ============================================================================
+// Phase 2 Live Backend Client (Cloudflare Workers + Supabase Anonymous Auth)
+// ============================================================================
+
+export interface LiveJoinRoomResponse {
+  room: {
+    id: string
+    roomCode: string
+    topic: string
+    status: RoomStatus
+    currentQuestion: Record<string, unknown> | null
+  }
+  student: {
+    studentId: string
+    roomId: string
+    studentName: string
+    agentName: string
+    hp: number
+    maxHp: number
+    turnCount: number
+    selfCorrectionCount: number
+    knowledgeDex: KnowledgeDexItem[]
+  }
+  chatLogs: ChatMessage[]
+}
+
+export interface LiveChatResponse {
+  reply: string
+  nextTurnCount: number
+  dexExtractionScheduled: boolean
+}
+
+export interface LiveFlushDexResponse {
+  updatedKnowledgeDex: KnowledgeDexItem[]
+  selfCorrectionDelta: number
+  selfCorrectionCount: number
+}
+
+async function workerPost<T>(path: string, body: unknown): Promise<T> {
+  const token = await ensureAnonymousAccessToken()
+  const response = await fetch(`${getApiBaseUrl()}${path}`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify(body),
+  })
+
+  const data = (await response.json().catch(() => ({}))) as { error?: string } & T
+  if (!response.ok) {
+    throw new Error(data.error || `API 요청 실패 (${response.status})`)
+  }
+  return data
+}
+
+export const liveBackendService = {
+  joinRoom(payload: { roomCode: string; studentName: string; agentName: string }) {
+    return workerPost<LiveJoinRoomResponse>('/api/rooms/join', payload)
+  },
+
+  sendChat(payload: { studentId: string; userMessage: string }) {
+    return workerPost<LiveChatResponse>('/api/chat', payload)
+  },
+
+  flushDex(payload: { studentId: string }) {
+    return workerPost<LiveFlushDexResponse>('/api/dex/flush', payload)
   },
 }

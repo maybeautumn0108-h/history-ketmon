@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from 'react'
-import { ArrowRight, BookOpen, Mic, Sparkles } from 'lucide-react'
+import { ArrowRight, BookOpen, Cloud, Loader2, Mic, Sparkles } from 'lucide-react'
 import { YeokketmonAvatar } from './YeokketmonAvatar'
 
 export interface RoomEntryPayload {
@@ -10,7 +10,10 @@ export interface RoomEntryPayload {
 }
 
 interface RoomEntryScreenProps {
-  onJoin: (payload: RoomEntryPayload) => void
+  isLiveMode: boolean
+  isJoining?: boolean
+  externalError?: string | null
+  onJoin: (payload: RoomEntryPayload) => void | Promise<void>
 }
 
 const SAMPLE_AGENT_NAMES = ['역사알이', '도감몬', '호기심이', '두루마리']
@@ -20,15 +23,22 @@ const SAMPLE_TOPICS = [
   '흥선 대원군의 개혁 정책',
 ]
 
-export function RoomEntryScreen({ onJoin }: RoomEntryScreenProps) {
+export function RoomEntryScreen({
+  isLiveMode,
+  isJoining = false,
+  externalError = null,
+  onJoin,
+}: RoomEntryScreenProps) {
   const [roomCode, setRoomCode] = useState('HIST01')
   const [topic, setTopic] = useState(SAMPLE_TOPICS[0])
   const [studentName, setStudentName] = useState('')
   const [agentName, setAgentName] = useState('역사알이')
   const [error, setError] = useState<string | null>(null)
 
-  const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
+  const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
+    if (isJoining) return
+
     const normalizedCode = roomCode.trim().toUpperCase()
     const trimmedStudent = studentName.trim()
     const trimmedAgent = agentName.trim()
@@ -48,13 +58,15 @@ export function RoomEntryScreen({ onJoin }: RoomEntryScreenProps) {
     }
 
     setError(null)
-    onJoin({
+    await onJoin({
       roomCode: normalizedCode,
       topic: trimmedTopic || SAMPLE_TOPICS[0],
       studentName: trimmedStudent,
       agentName: trimmedAgent,
     })
   }
+
+  const displayedError = error ?? externalError
 
   return (
     <div className="min-h-screen bg-gradient-to-br from-indigo-50 via-slate-50 to-amber-50 flex items-center justify-center p-4 sm:p-6">
@@ -63,8 +75,17 @@ export function RoomEntryScreen({ onJoin }: RoomEntryScreenProps) {
         <div className="lg:col-span-2 bg-gradient-to-b from-indigo-600 to-indigo-800 text-white p-7 sm:p-8 flex flex-col justify-between gap-6">
           <div className="space-y-4">
             <span className="inline-flex items-center gap-1.5 text-xs font-semibold px-3 py-1 rounded-full bg-white/15 border border-white/20">
-              <Sparkles className="w-3.5 h-3.5 text-amber-300" />
-              Phase 1 로컬 구술 체험 모드
+              {isLiveMode ? (
+                <>
+                  <Cloud className="w-3.5 h-3.5 text-emerald-300" />
+                  Supabase + Workers 실시간 연동
+                </>
+              ) : (
+                <>
+                  <Sparkles className="w-3.5 h-3.5 text-amber-300" />
+                  로컬 체험 모드 (.env.local 미설정)
+                </>
+              )}
             </span>
             <h1 className="text-3xl font-extrabold tracking-tight leading-tight">
               역켓몬
@@ -120,10 +141,11 @@ export function RoomEntryScreen({ onJoin }: RoomEntryScreenProps) {
                   id="roomCode"
                   type="text"
                   maxLength={6}
+                  disabled={isJoining}
                   value={roomCode}
                   onChange={(e) => setRoomCode(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, ''))}
                   placeholder="HIST01"
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-slate-900 font-mono font-bold tracking-widest uppercase focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500"
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-slate-900 font-mono font-bold tracking-widest uppercase focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 disabled:bg-slate-50"
                 />
               </div>
 
@@ -134,11 +156,12 @@ export function RoomEntryScreen({ onJoin }: RoomEntryScreenProps) {
                 <input
                   id="studentName"
                   type="text"
+                  disabled={isJoining}
                   value={studentName}
                   onChange={(e) => setStudentName(e.target.value)}
                   placeholder="예: 20314 김민수"
                   autoFocus
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500"
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 disabled:bg-slate-50"
                 />
               </div>
             </div>
@@ -151,18 +174,20 @@ export function RoomEntryScreen({ onJoin }: RoomEntryScreenProps) {
                 id="agentName"
                 type="text"
                 maxLength={20}
+                disabled={isJoining}
                 value={agentName}
                 onChange={(e) => setAgentName(e.target.value)}
                 placeholder="역켓몬의 이름을 지어 주세요"
-                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500"
+                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 disabled:bg-slate-50"
               />
               <div className="flex flex-wrap gap-1.5 mt-2">
                 {SAMPLE_AGENT_NAMES.map((preset) => (
                   <button
                     key={preset}
                     type="button"
+                    disabled={isJoining}
                     onClick={() => setAgentName(preset)}
-                    className={`text-xs px-2.5 py-1 rounded-lg border transition-colors ${
+                    className={`text-xs px-2.5 py-1 rounded-lg border transition-colors cursor-pointer ${
                       agentName === preset
                         ? 'bg-indigo-50 border-indigo-300 text-indigo-700 font-semibold'
                         : 'bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100'
@@ -174,49 +199,61 @@ export function RoomEntryScreen({ onJoin }: RoomEntryScreenProps) {
               </div>
             </div>
 
-            <div>
-              <label htmlFor="topic" className="block text-xs font-semibold text-slate-700 mb-1.5">
-                오늘의 학습 주제{' '}
-                <span className="text-slate-400 font-normal">(Phase 2부터 교사 방 설정으로 자동 동기화)</span>
-              </label>
-              <input
-                id="topic"
-                type="text"
-                value={topic}
-                onChange={(e) => setTopic(e.target.value)}
-                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-slate-900 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500"
-              />
-              <div className="flex flex-wrap gap-1.5 mt-2">
-                {SAMPLE_TOPICS.map((presetTopic) => (
-                  <button
-                    key={presetTopic}
-                    type="button"
-                    onClick={() => setTopic(presetTopic)}
-                    className={`text-xs px-2.5 py-1 rounded-lg border transition-colors ${
-                      topic === presetTopic
-                        ? 'bg-amber-50 border-amber-300 text-amber-800 font-semibold'
-                        : 'bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100'
-                    }`}
-                  >
-                    {presetTopic}
-                  </button>
-                ))}
+            {!isLiveMode && (
+              <div>
+                <label htmlFor="topic" className="block text-xs font-semibold text-slate-700 mb-1.5">
+                  오늘의 학습 주제{' '}
+                  <span className="text-slate-400 font-normal">(로컬 체험용 직접 선택)</span>
+                </label>
+                <input
+                  id="topic"
+                  type="text"
+                  value={topic}
+                  onChange={(e) => setTopic(e.target.value)}
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-slate-900 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500"
+                />
+                <div className="flex flex-wrap gap-1.5 mt-2">
+                  {SAMPLE_TOPICS.map((presetTopic) => (
+                    <button
+                      key={presetTopic}
+                      type="button"
+                      onClick={() => setTopic(presetTopic)}
+                      className={`text-xs px-2.5 py-1 rounded-lg border transition-colors cursor-pointer ${
+                        topic === presetTopic
+                          ? 'bg-amber-50 border-amber-300 text-amber-800 font-semibold'
+                          : 'bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100'
+                      }`}
+                    >
+                      {presetTopic}
+                    </button>
+                  ))}
+                </div>
               </div>
-            </div>
+            )}
 
-            {error && (
+            {displayedError && (
               <div className="text-xs font-medium text-rose-700 bg-rose-50 border border-rose-200 rounded-xl px-3.5 py-2.5">
-                {error}
+                {displayedError}
               </div>
             )}
           </div>
 
           <button
             type="submit"
-            className="w-full inline-flex items-center justify-center gap-2 py-3.5 px-5 rounded-2xl bg-indigo-600 hover:bg-indigo-700 active:scale-[0.99] text-white font-bold text-sm shadow-md shadow-indigo-600/20 transition-all cursor-pointer"
+            disabled={isJoining}
+            className="w-full inline-flex items-center justify-center gap-2 py-3.5 px-5 rounded-2xl bg-indigo-600 hover:bg-indigo-700 disabled:bg-indigo-400 active:scale-[0.99] text-white font-bold text-sm shadow-md shadow-indigo-600/20 transition-all cursor-pointer disabled:cursor-not-allowed"
           >
-            역켓몬 깨우고 가르치기 시작
-            <ArrowRight className="w-4 h-4" />
+            {isJoining ? (
+              <>
+                <Loader2 className="w-4 h-4 animate-spin" />
+                방 입장 및 익명 세션 연결 중...
+              </>
+            ) : (
+              <>
+                역켓몬 깨우고 가르치기 시작
+                <ArrowRight className="w-4 h-4" />
+              </>
+            )}
           </button>
         </form>
       </div>

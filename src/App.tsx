@@ -1,14 +1,21 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { BookMarked, LogOut, MessageSquare, Sparkles } from 'lucide-react'
+import { AlertCircle, BookMarked, Cloud, LogOut, MessageSquare, Sparkles, X } from 'lucide-react'
 import { ChatPanel } from './components/student/ChatPanel'
 import { KnowledgeDexPanel } from './components/student/KnowledgeDexPanel'
 import { RoomEntryScreen, type RoomEntryPayload } from './components/student/RoomEntryScreen'
 import { useSpeechRecognition } from './hooks/useSpeechRecognition'
 import { useSpeechSynthesis } from './hooks/useSpeechSynthesis'
-import { mockChatService } from './services/chatService'
-import type { AgentMood, ChatMessage, StudentSession } from './types/yeokketmon'
+import { getSupabaseClient, isLiveBackendConfigured } from './lib/supabase'
+import { liveBackendService, mockChatService } from './services/chatService'
+import type {
+  AgentMood,
+  ChatMessage,
+  KnowledgeDexItem,
+  RoomStatus,
+  StudentSession,
+} from './types/yeokketmon'
 
-const STORAGE_KEY = 'yeokketmon_phase1_state_v1'
+const STORAGE_KEY = 'yeokketmon_phase2_state_v1'
 
 interface PersistedState {
   session: StudentSession
@@ -33,8 +40,29 @@ function createId(prefix: string): string {
   return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`
 }
 
+const ROOM_STATUS_BADGE: Record<RoomStatus, { label: string; className: string }> = {
+  TEACHING: {
+    label: '수업 중',
+    className: 'bg-emerald-50 text-emerald-700 border-emerald-200',
+  },
+  GOLDEN_BELL: {
+    label: '골든벨 진행 중',
+    className: 'bg-amber-50 text-amber-800 border-amber-200',
+  },
+  EMERGENCY_REVIEW: {
+    label: '1분 긴급 보충',
+    className: 'bg-rose-50 text-rose-700 border-rose-200',
+  },
+  FINISHED: {
+    label: '수업 종료',
+    className: 'bg-slate-100 text-slate-600 border-slate-200',
+  },
+}
+
 export default function App() {
+  const isLiveMode = useMemo(() => isLiveBackendConfigured(), [])
   const initial = useMemo(() => loadPersistedState(), [])
+
   const [session, setSession] = useState<StudentSession | null>(initial?.session ?? null)
   const [messages, setMessages] = useState<ChatMessage[]>(initial?.messages ?? [])
   const [pendingUserMessages, setPendingUserMessages] = useState<string[]>(
@@ -42,6 +70,9 @@ export default function App() {
   )
 
   const [draft, setDraft] = useState('')
+  const [isJoining, setIsJoining] = useState(false)
+  const [joinError, setJoinError] = useState<string | null>(null)
+  const [apiError, setApiError] = useState<string | null>(null)
   const [isSending, setIsSending] = useState(false)
   const [isFlushing, setIsFlushing] = useState(false)
   const [mobileTab, setMobileTab] = useState<'chat' | 'dex'>('chat')
@@ -92,11 +123,153 @@ export default function App() {
 
   useEffect(() => {
     if (!dexToast) return
-    const timer = window.setTimeout(() => setDexToast(null), 3200)
+    const timer = window.setTimeout(() => setDexToast(null), 3500)
     return () => window.clearTimeout(timer)
   }, [dexToast])
 
-  const handleJoinRoom = (payload: RoomEntryPayload) => {
+  // Phase 2: Supabase Realtime 구독 (지식 도감 비동기 갱신 + 방 상태 실시간 동기화)
+  useEffect(() => {
+    if (!session || session.mode !== 'live' || !session.roomId) return
+    const supabase = getSupabaseClient()
+    if (!supabase) return
+
+    const channel = supabase
+      .channel(`student-live-${session.studentId}`)
+      .on(
+        'postgres_changes',
+        {
+          event: 'UPDATE',
+          schema: 'public',
+          table: 'students',
+          filter: `id=eq.${session.studentId}`,
+        },
+        (payload) => {
+          const updated = payload.new as {
+            hp?: number
+            turn_count?: number
+            self_correction_count?: number
+            knowledge_dex?: KnowledgeDexItem[]
+          }
+
+          setSession((prev) => {
+            if (!prev) return null
+            const nextDex = Array.isArray(updated.knowledge_dex)
+              ? updated.knowledge_dex
+              : prev.knowledgeDex
+
+            const dexChanged =
+              JSON.stringify(nextDex) !== JSON.stringify(prev.knowledgeDex)
+
+            if (dexChanged) {
+              setPendingUserMessages([])
+              setDexToast('지식 도감이 실시간으로 업데이트되었어요!')
+            }
+
+            return {
+              ...prev,
+              hp: typeof updated.hp === 'number' ? updated.hp : prev.hp,
+              turnCount: typeof updated.turn_count === 'number' ? updated.turn_count : prev.turnCount,
+              selfCorrectionCount:
+                typeof updated.self_correction_count === 'number'
+                  ? updated.self_correction_count
+                  : prev.selfCorrectionCount,
+              knowledgeDex: nextDex,
+            }
+          })
+        },
+      )
+      .on(
+        'postgres_changes',
+        {
+          event: 'UPDATE',
+          schema: 'public',
+          table: 'rooms',
+          filter: `id=eq.${session.roomId}`,
+        },
+        (payload) => {
+          const updatedRoom = payload.new as {
+            status?: RoomStatus
+            topic?: string
+          }
+          setSession((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  status: updatedRoom.status ?? prev.status,
+                  topic: updatedRoom.topic ?? prev.topic,
+                }
+              : null,
+          )
+        },
+      )
+      .subscribe()
+
+    return () => {
+      void supabase.removeChannel(channel)
+    }
+  }, [session?.studentId, session?.roomId, session?.mode])
+
+  const handleJoinRoom = async (payload: RoomEntryPayload) => {
+    setJoinError(null)
+    setApiError(null)
+
+    if (isLiveMode) {
+      setIsJoining(true)
+      try {
+        const joined = await liveBackendService.joinRoom({
+          roomCode: payload.roomCode,
+          studentName: payload.studentName,
+          agentName: payload.agentName,
+        })
+
+        const nextSession: StudentSession = {
+          studentId: joined.student.studentId,
+          roomId: joined.room.id,
+          roomCode: joined.room.roomCode,
+          topic: joined.room.topic,
+          studentName: joined.student.studentName,
+          agentName: joined.student.agentName,
+          hp: joined.student.hp,
+          maxHp: joined.student.maxHp,
+          turnCount: joined.student.turnCount,
+          selfCorrectionCount: joined.student.selfCorrectionCount,
+          status: joined.room.status,
+          knowledgeDex: joined.student.knowledgeDex,
+          mode: 'live',
+        }
+
+        const welcomeId = createId('msg')
+        const welcomeText = `안녕 ${nextSession.studentName} 선생님! 나는 방금 깨어난 백지상태 역켓몬 '${nextSession.agentName}'이야. 오늘 주제인 "${nextSession.topic}"에 대해 아직 아무것도 몰라! 아래 [누르고 말하기] 버튼을 눌러서 차근차근 설명해 줄래?`
+
+        const initialMessages: ChatMessage[] =
+          joined.chatLogs.length > 0
+            ? joined.chatLogs
+            : [
+                {
+                  id: welcomeId,
+                  role: 'model',
+                  content: welcomeText,
+                  createdAt: new Date().toISOString(),
+                },
+              ]
+
+        setSession(nextSession)
+        setMessages(initialMessages)
+        setPendingUserMessages([])
+        setDraft('')
+
+        if (joined.chatLogs.length === 0 && autoSpeak && ttsSupported) {
+          speak(welcomeText, welcomeId)
+        }
+      } catch (err) {
+        setJoinError(err instanceof Error ? err.message : '방 입장에 실패했습니다.')
+      } finally {
+        setIsJoining(false)
+      }
+      return
+    }
+
+    // Phase 1 Local Mock Mode Fallback
     const newSession: StudentSession = {
       studentId: createId('stu'),
       roomCode: payload.roomCode,
@@ -109,6 +282,7 @@ export default function App() {
       selfCorrectionCount: 0,
       status: 'TEACHING',
       knowledgeDex: [],
+      mode: 'mock',
     }
 
     const welcomeId = createId('msg')
@@ -140,6 +314,7 @@ export default function App() {
     setMessages([])
     setPendingUserMessages([])
     setDraft('')
+    setApiError(null)
   }
 
   const handleSend = async () => {
@@ -148,6 +323,7 @@ export default function App() {
     if (!trimmed) return
 
     stopSpeaking()
+    setApiError(null)
     setDraft('')
     setIsSending(true)
 
@@ -163,47 +339,88 @@ export default function App() {
     setPendingUserMessages(nextPending)
 
     try {
-      const response = await mockChatService.sendMessage({
-        studentId: session.studentId,
-        agentName: session.agentName,
-        userMessage: trimmed,
-        turnCount: session.turnCount,
-        recentUserMessages: nextPending,
-        existingKnowledgeDex: session.knowledgeDex,
-      })
+      if (session.mode === 'live') {
+        const response = await liveBackendService.sendChat({
+          studentId: session.studentId,
+          userMessage: trimmed,
+        })
 
-      const modelMsgId = createId('msg')
-      const modelMsg: ChatMessage = {
-        id: modelMsgId,
-        role: 'model',
-        content: response.reply,
-        createdAt: new Date().toISOString(),
-      }
+        const modelMsgId = createId('msg')
+        setMessages((prev) => [
+          ...prev,
+          {
+            id: modelMsgId,
+            role: 'model',
+            content: response.reply,
+            createdAt: new Date().toISOString(),
+          },
+        ])
 
-      setMessages((prev) => [...prev, modelMsg])
-      setSession((prev) =>
-        prev
-          ? {
-              ...prev,
-              turnCount: response.nextTurnCount,
-              knowledgeDex: response.updatedKnowledgeDex,
-              selfCorrectionCount: prev.selfCorrectionCount + response.selfCorrectionDelta,
-            }
-          : null,
-      )
-
-      if (response.dexUpdated) {
-        setPendingUserMessages([])
-        setDexToast(
-          response.selfCorrectionDelta > 0
-            ? '오개념이 수정되어 지식 도감에 반영되었어요!'
-            : '새로운 역사 개념 카드가 지식 도감에 등록되었어요!',
+        setSession((prev) =>
+          prev
+            ? {
+                ...prev,
+                turnCount: response.nextTurnCount,
+              }
+            : null,
         )
-      }
 
-      if (autoSpeak && ttsSupported) {
-        speak(response.reply, modelMsgId)
+        if (response.dexExtractionScheduled) {
+          setDexToast('3턴이 완료되어 백그라운드에서 지식 도감을 정리하고 있어요...')
+        }
+
+        if (autoSpeak && ttsSupported) {
+          speak(response.reply, modelMsgId)
+        }
+      } else {
+        const response = await mockChatService.sendMessage({
+          studentId: session.studentId,
+          agentName: session.agentName,
+          userMessage: trimmed,
+          turnCount: session.turnCount,
+          recentUserMessages: nextPending,
+          existingKnowledgeDex: session.knowledgeDex,
+        })
+
+        const modelMsgId = createId('msg')
+        setMessages((prev) => [
+          ...prev,
+          {
+            id: modelMsgId,
+            role: 'model',
+            content: response.reply,
+            createdAt: new Date().toISOString(),
+          },
+        ])
+        setSession((prev) =>
+          prev
+            ? {
+                ...prev,
+                turnCount: response.nextTurnCount,
+                knowledgeDex: response.updatedKnowledgeDex,
+                selfCorrectionCount: prev.selfCorrectionCount + response.selfCorrectionDelta,
+              }
+            : null,
+        )
+
+        if (response.dexUpdated) {
+          setPendingUserMessages([])
+          setDexToast(
+            response.selfCorrectionDelta > 0
+              ? '오개념이 수정되어 지식 도감에 반영되었어요!'
+              : '새로운 역사 개념 카드가 지식 도감에 등록되었어요!',
+          )
+        }
+
+        if (autoSpeak && ttsSupported) {
+          speak(response.reply, modelMsgId)
+        }
       }
+    } catch (err) {
+      setApiError(err instanceof Error ? err.message : '메시지 전송 중 오류가 발생했습니다.')
+      setDraft(trimmed)
+      setMessages((prev) => prev.filter((m) => m.id !== userMsg.id))
+      setPendingUserMessages(pendingUserMessages)
     } finally {
       setIsSending(false)
     }
@@ -212,29 +429,52 @@ export default function App() {
   const handleManualFlush = async () => {
     if (!session || pendingUserMessages.length === 0 || isFlushing) return
     setIsFlushing(true)
+    setApiError(null)
     try {
-      const { updatedKnowledgeDex, selfCorrectionDelta } = await mockChatService.flushKnowledgeDex(
-        session.knowledgeDex,
-        pendingUserMessages,
-      )
-      setSession((prev) =>
-        prev
-          ? {
-              ...prev,
-              knowledgeDex: updatedKnowledgeDex,
-              selfCorrectionCount: prev.selfCorrectionCount + selfCorrectionDelta,
-            }
-          : null,
-      )
+      if (session.mode === 'live') {
+        const result = await liveBackendService.flushDex({ studentId: session.studentId })
+        setSession((prev) =>
+          prev
+            ? {
+                ...prev,
+                knowledgeDex: result.updatedKnowledgeDex,
+                selfCorrectionCount: result.selfCorrectionCount,
+              }
+            : null,
+        )
+      } else {
+        const { updatedKnowledgeDex, selfCorrectionDelta } = await mockChatService.flushKnowledgeDex(
+          session.knowledgeDex,
+          pendingUserMessages,
+        )
+        setSession((prev) =>
+          prev
+            ? {
+                ...prev,
+                knowledgeDex: updatedKnowledgeDex,
+                selfCorrectionCount: prev.selfCorrectionCount + selfCorrectionDelta,
+              }
+            : null,
+        )
+      }
       setPendingUserMessages([])
       setDexToast('지금까지 설명한 내용을 지식 도감에 즉시 정리했어요!')
+    } catch (err) {
+      setApiError(err instanceof Error ? err.message : '지식 도감 정리 중 오류가 발생했습니다.')
     } finally {
       setIsFlushing(false)
     }
   }
 
   if (!session) {
-    return <RoomEntryScreen onJoin={handleJoinRoom} />
+    return (
+      <RoomEntryScreen
+        isLiveMode={isLiveMode}
+        isJoining={isJoining}
+        externalError={joinError}
+        onJoin={handleJoinRoom}
+      />
+    )
   }
 
   const mood: AgentMood = isListening
@@ -244,6 +484,8 @@ export default function App() {
       : isSpeaking
         ? 'speaking'
         : 'idle'
+
+  const statusBadge = ROOM_STATUS_BADGE[session.status]
 
   return (
     <div className="min-h-screen flex flex-col bg-slate-100/80 text-slate-900">
@@ -262,9 +504,17 @@ export default function App() {
                 <span className="text-[11px] font-mono font-bold px-2 py-0.5 rounded-md bg-indigo-50 text-indigo-700 border border-indigo-200">
                   {session.roomCode}
                 </span>
-                <span className="hidden md:inline-flex items-center gap-1 text-[11px] font-semibold px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-700 border border-emerald-200">
-                  수업 중
+                <span
+                  className={`hidden md:inline-flex items-center gap-1 text-[11px] font-semibold px-2 py-0.5 rounded-md border ${statusBadge.className}`}
+                >
+                  {statusBadge.label}
                 </span>
+                {session.mode === 'live' && (
+                  <span className="hidden lg:inline-flex items-center gap-1 text-[11px] font-semibold px-2 py-0.5 rounded-md bg-sky-50 text-sky-700 border border-sky-200">
+                    <Cloud className="w-3 h-3" />
+                    실시간 연동
+                  </span>
+                )}
               </div>
               <p className="text-xs text-slate-500 truncate">{session.topic}</p>
             </div>
@@ -285,6 +535,26 @@ export default function App() {
           </div>
         </div>
       </header>
+
+      {/* API 오류 배너 */}
+      {apiError && (
+        <div className="max-w-7xl w-full mx-auto px-4 sm:px-6 pt-3">
+          <div className="flex items-center justify-between gap-2 text-xs font-medium text-rose-700 bg-rose-50 border border-rose-200 rounded-2xl px-4 py-2.5">
+            <div className="flex items-center gap-2">
+              <AlertCircle className="w-4 h-4 shrink-0" />
+              <span>{apiError}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setApiError(null)}
+              className="text-rose-500 hover:text-rose-700 cursor-pointer"
+              aria-label="오류 닫기"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* 도감 업데이트 토스트 */}
       {dexToast && (

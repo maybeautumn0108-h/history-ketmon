@@ -2,30 +2,62 @@
 
 백지상태의 AI 에이전트(‘역켓몬’)에게 학생이 **구술(음성 대화)**로 역사 지식을 가르치고, 최종 **골든벨 대결**에서 학습한 지식 도감(`knowledge_dex`)만을 근거로 경쟁하는 에듀테크 웹 애플리케이션입니다.
 
-## 현재 진행 상태 (Phase 1)
-- [x] Vite + React + TypeScript + Tailwind CSS 기반 프로젝트 초기화
-- [x] 학생용 입장 플로우 (6자리 방 코드, 학생 이름, 역켓몬 이름)
-- [x] 좌측 학습 영역: 역켓몬 상태 아바타(성장 단계/HP), 구술 대화창, 무전기식 Push-to-Talk 음성 입력(Web Speech API STT), 전사 결과 수정 후 전송, 에이전트 음성 재생(TTS)
-- [x] 우측 지식 도감(`Knowledge Dex`) 패널: 카테고리별 개념 카드, 원문 근거(`sourceQuote`) 펼치기, 오개념 자가 수정 배지
-- [x] Phase 2 연동 전 단독 테스트용 로컬 Mock 어댑터 (3턴 주기 도감 카드 추출 시뮬레이션)
+## 현재 진행 상태 (Phase 1 ~ Phase 2)
+- [x] **Phase 1:** Vite + React + TypeScript + Tailwind CSS 기반 학생용 Push-to-Talk 음성(STT/TTS) UI 및 실시간 지식 도감 패널
+- [x] **Phase 2:** Supabase 스키마/RLS/Realtime SQL 마이그레이션, Cloudflare Workers API(`/api/rooms/join`, `/api/chat`, `/api/dex/flush`), 3턴 주기 `ctx.waitUntil` 지식 도감 추출기, 프론트엔드 Supabase 익명 인증 + Realtime 실시간 연동
 
-## 로컬 실행
-```bash
-npm install
-npm run dev
+## 디렉토리 구조
+- `src/` — React + Tailwind 프론트엔드 (Cloudflare Pages 배포 대상)
+- `worker/` — Cloudflare Workers API 프록시 (Gemini API 키 보호 및 Supabase 연동)
+- `supabase/migrations/` — PostgreSQL 테이블, 인덱스, RLS 정책, Realtime 설정 SQL
+- `supabase/seed.sql` — 테스트용 샘플 수업 방(`HIST01`) 시드 SQL
+
+## Phase 2 연동 및 실행 방법
+
+### 1. Supabase 프로젝트 세팅 (별도 계정 프로젝트 가능)
+1. 연동할 Supabase 계정의 프로젝트 대시보드 → **Authentication → Providers**에서 **Anonymous Sign-Ins** 활성화
+2. **SQL Editor**에서 아래 순서로 실행 (또는 이 프로젝트 전용 `SUPABASE_ACCESS_TOKEN`으로 CLI `supabase db push`):
+   - `supabase/migrations/20261202000001_initial_schema.sql`
+   - `supabase/seed.sql` (샘플 방 코드 `HIST01` 생성)
+
+### 2. Cloudflare Workers 로컬 실행 (`worker/`)
+```powershell
+cd worker
+Copy-Item .dev.vars.example .dev.vars
+# .dev.vars에 GEMINI_API_KEY, SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY 입력
+npm.cmd install
+npm.cmd run dev
+```
+프로덕션 배포 전 시크릿 등록:
+```powershell
+cd worker
+npx.cmd wrangler secret put GEMINI_API_KEY
+npx.cmd wrangler secret put SUPABASE_URL
+npx.cmd wrangler secret put SUPABASE_SERVICE_ROLE_KEY
+npm.cmd run deploy
 ```
 
-## 빌드 및 타입 검사
-```bash
-npm run typecheck
-npm run build
+### 3. 프론트엔드 실행 (루트)
+```powershell
+Copy-Item .env.example .env.local
+# .env.local에 VITE_SUPABASE_URL, VITE_SUPABASE_PUBLISHABLE_KEY, VITE_API_BASE_URL(예: http://localhost:8787) 입력
+npm.cmd install
+npm.cmd run dev
+```
+*(참고: `.env.local`이 비어 있으면 자동으로 로컬 체험 Mock 모드로 동작합니다.)*
+
+## 검증 명령어
+```powershell
+# 프론트엔드
+npm.cmd run typecheck
+npm.cmd run build
+
+# Workers
+cd worker
+npm.cmd run typecheck
+npm.cmd run test
 ```
 
-## 환경 변수
-`.env.example`을 참고하여 `.env.local`(프론트엔드) 및 `.env`(CLI) 파일을 생성하세요. 모든 `.env*` 파일(`.env.example` 제외)은 `.gitignore`에 등록되어 Git에 커밋되지 않습니다.
-
-## 로드맵
-- **Phase 1:** 프로젝트 초기화 및 학생용 음성 UI / 지식 도감 구축 *(완료)*
-- **Phase 2:** Supabase DB/RLS/Realtime 구축 및 Cloudflare Workers `/api/chat` 연동
-- **Phase 3:** 교사용 대시보드 및 6자리 방 코드 실시간 동기화
-- **Phase 4:** 골든벨 병렬 평가(`/api/golden-bell/evaluate`), 전광판·긴급 보충 모드 및 Cloudflare Pages 배포
+## 남은 로드맵
+- **Phase 3:** 교사용 대시보드 및 6자리 방 코드 생성 · 실시간 학급 모니터링
+- **Phase 4:** 골든벨 병렬 평가(`/api/golden-bell/evaluate`), 전광판 HP·1분 긴급 보충·오답 역추적 및 Cloudflare Pages 배포
