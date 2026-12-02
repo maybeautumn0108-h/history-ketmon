@@ -126,8 +126,8 @@ export default {
 
       const gemini = createGeminiClient({
         apiKey: env.GEMINI_API_KEY,
-        chatModel: env.GEMINI_CHAT_MODEL || 'gemini-2.5-flash',
-        dexModel: env.GEMINI_DEX_MODEL || 'gemini-2.5-flash',
+        chatModel: env.GEMINI_CHAT_MODEL || 'gemini-3.5-flash-lite',
+        dexModel: env.GEMINI_DEX_MODEL || 'gemini-3.5-flash-lite',
       })
 
       const handlerCtx = {
